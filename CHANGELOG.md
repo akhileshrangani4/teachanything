@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.43.1](https://github.com/akhileshrangani4/teachanything/compare/v1.43.0...v1.43.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **ui:** let tall dialogs scroll on small screens ([#603](https://github.com/akhileshrangani4/teachanything/issues/603)) ([c84ac94](https://github.com/akhileshrangani4/teachanything/commit/c84ac94c281424bc73c9725b4af5c8bd10207d66))
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump prettier ([#581](https://github.com/akhileshrangani4/teachanything/issues/581)) ([2b3d124](https://github.com/akhileshrangani4/teachanything/commit/2b3d12463a530c1bd37cd4ee8e5aca6fc1ef0194))
+* **deps:** bump amannn/action-semantic-pull-request ([#580](https://github.com/akhileshrangani4/teachanything/issues/580)) ([58621a4](https://github.com/akhileshrangani4/teachanything/commit/58621a40c137a1e481371565e189761090456876))
+* **deps:** bump the npm-security group across 1 directory with 17 updates ([#567](https://github.com/akhileshrangani4/teachanything/issues/567)) ([ece02cc](https://github.com/akhileshrangani4/teachanything/commit/ece02ccbaa1e8ad0a794e5ea59c691ffaece7db1))
+* **deps:** bump the npm-security group across 1 directory with 4 updates ([#606](https://github.com/akhileshrangani4/teachanything/issues/606)) ([cb8d8a7](https://github.com/akhileshrangani4/teachanything/commit/cb8d8a72dd8cc989a68b1e751f08781c1098fc27))
+* **deps:** upgrade Upstash SDKs to their patched versions ([#605](https://github.com/akhileshrangani4/teachanything/issues/605)) ([add063b](https://github.com/akhileshrangani4/teachanything/commit/add063bcfe01f8e9553741caae790a81a8dd92cb))
+
 ## [1.43.0](https://github.com/akhileshrangani4/teachanything/compare/v1.42.1...v1.43.0) (2026-11-25)
 
 
