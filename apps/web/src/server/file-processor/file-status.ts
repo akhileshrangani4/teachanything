@@ -3,12 +3,7 @@ import { userFiles } from "@teachanything/db/schema";
 import { eq } from "drizzle-orm";
 import { logInfo, logError } from "@/lib/logger";
 
-/**
- * Bump when ingestion logic changes (chunking, page metadata, etc.). Files with
- * userFiles.metadata.processingVersion < this are reprocessed lazily on access.
- * v1 = pre-page flat chunks @2500; v2 = page-aware @1000 with pageNumber.
- */
-export const CURRENT_PROCESSING_VERSION = 2;
+export { CURRENT_PROCESSING_VERSION } from "./processing-version";
 
 /**
  * Mark a file failed and stop. Used by the paths that bail out mid-run without

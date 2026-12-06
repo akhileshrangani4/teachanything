@@ -237,6 +237,14 @@ export const userFiles = pgTable(
         error?: string;
         chunkCount?: number;
         processedAt?: string;
+        // What the vision step read and what it cost (visual-content.ts)
+        visual?: {
+          model: string;
+          scannedPages: number;
+          figures: number;
+          skipped: number;
+          costUsd: number;
+        };
         // Processing progress tracking
         processingProgress?: {
           stage:
@@ -247,6 +255,13 @@ export const userFiles = pgTable(
           startedAt?: string;
           lastUpdatedAt?: string;
         };
+        // Set while a file that already worked is reprocessed: its previous
+        // chunks stay searchable until the new ones replace them, and
+        // `previous` (its old metadata) is restored if the run fails.
+        reprocessing?: boolean;
+        previous?: Record<string, unknown>;
+        // Why the last reprocess failed; the file kept its previous chunks.
+        reprocessError?: string;
       }>()
       .default({}),
     createdAt: timestamp("created_at").defaultNow().notNull(),

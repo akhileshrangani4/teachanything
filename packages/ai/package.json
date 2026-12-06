@@ -11,7 +11,8 @@
     "./openrouter": "./src/openrouter-client.ts",
     "./rag": "./src/rag-service.ts",
     "./crawler": "./src/crawler.ts",
-    "./token-budget": "./src/token-budget.ts"
+    "./token-budget": "./src/token-budget.ts",
+    "./visual-content": "./src/visual-content.ts"
   },
   "dependencies": {
     "@ai-sdk/openai": "^3.0.112",
@@ -19,6 +20,7 @@
     "@langchain/core": "^1.2.11",
     "@langchain/textsplitters": "^1.0.0",
     "@mozilla/readability": "^0.6.0",
+    "@napi-rs/canvas": "^0.1.100",
     "@openrouter/ai-sdk-provider": "^1.5.4",
     "@teachanything/logger": "*",
     "@tesseract.js-data/eng": "^1.0.0",
@@ -26,6 +28,7 @@
     "@types/pdf-parse": "^1.1.4",
     "ai": "^6.0.283",
     "cheerio": "^1.2.0",
+    "fflate": "^0.8.3",
     "js-tiktoken": "^1.0.12",
     "jsdom": "^26.1.0",
     "langchain": "^1.5.11",
@@ -33,6 +36,7 @@
     "nanoid": "^5.1.11",
     "officeparser": "^6.1.0",
     "pdf-parse": "^1.1.1",
+    "pdfjs-dist": "5.6.205",
     "robots-parser": "^3.0.1",
     "tesseract.js": "^7.0.0"
   },

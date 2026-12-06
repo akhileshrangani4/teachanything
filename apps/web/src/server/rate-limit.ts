@@ -9,7 +9,7 @@ import {
 } from "@/lib/constants/rate-limits";
 
 // Conditionally create Redis client and rate limiters
-const redis = isServiceAvailable("redis")
+export const redis = isServiceAvailable("redis")
   ? new Redis({
       url: env.UPSTASH_REDIS_REST_URL!,
       token: env.UPSTASH_REDIS_REST_TOKEN!,
@@ -55,6 +55,14 @@ export const publicChatGlobalRateLimit = createLimiter({
 export const fileUploadRateLimit = createLimiter({
   window: [20, "1 m"],
   prefix: "@ratelimit/file-upload",
+});
+
+// Vision model calls (scanned PDF pages, picture descriptions) per file owner
+// per day, about $0.40 at today's price. Must stay above
+// MAX_VISION_CALLS_PER_FILE (60) so the largest file can still run.
+export const fileVisionRateLimit = createLimiter({
+  window: [200, "1 d"],
+  prefix: "@ratelimit/file-vision",
 });
 
 // Rate limiter for chatbot creation

@@ -1,7 +1,12 @@
 import { db } from "@teachanything/db";
 import { userFiles, fileChunks } from "@teachanything/db/schema";
-import { eq, ne, and } from "drizzle-orm";
-import { createOpenRouterClient, createRAGService } from "@teachanything/ai";
+import { eq, ne, and, sql } from "drizzle-orm";
+import {
+  createOpenRouterClient,
+  createRAGService,
+  VISION_DEADLINE_MS,
+  VisionLimitError,
+} from "@teachanything/ai";
 import { env } from "@/lib/env";
 import { logInfo, logError } from "@/lib/logger";
 import {
@@ -13,10 +18,17 @@ import {
   updateProgress,
   CURRENT_PROCESSING_VERSION,
 } from "./file-status";
+import { restoreAfterFailedReprocess } from "./processing-version";
 import { downloadFileBuffer } from "./storage-download";
 import { embedChunksInBatches } from "./embedding";
+import { visionOptions } from "./vision-options";
 
-const EXTRACTION_TIMEOUT_MS = 60_000;
+/**
+ * Text extraction plus the vision step. The vision step aborts its own calls
+ * at its deadline; this outer limit only stops waiting, so it sits a minute
+ * above that and still leaves the 300 s job room to embed and store.
+ */
+const EXTRACTION_TIMEOUT_MS = VISION_DEADLINE_MS + 60_000;
 
 function withTimeout<T>(
   promise: Promise<T>,
@@ -40,24 +52,31 @@ export async function processFile(params: {
   fileId: string;
 }): Promise<{ success: boolean; chunkCount: number }> {
   const { fileId } = params;
+  let wasCompleted = false;
 
   try {
     const startTime = new Date().toISOString();
     logInfo("File processing started", { fileId });
 
-    // Atomic status guard: only proceed if not already processing (per D-04, D-05)
+    // Atomic status guard: only proceed if not already processing (per D-04, D-05).
+    // A file that already worked is marked as reprocessing, judged on the row's
+    // old status in the same statement, and keeps its old metadata: its chunks
+    // stay searchable until the new ones replace them, and it is restored if
+    // the run fails.
+    const progress = {
+      stage: "downloading",
+      percentage: 0,
+      startedAt: startTime,
+      lastUpdatedAt: startTime,
+    };
     const guardResult = await db
       .update(userFiles)
       .set({
         processingStatus: "processing",
-        metadata: {
-          processingProgress: {
-            stage: "downloading",
-            percentage: 0,
-            startedAt: startTime,
-            lastUpdatedAt: startTime,
-          },
-        },
+        metadata: sql`jsonb_build_object('processingProgress', ${JSON.stringify(progress)}::jsonb)
+          || CASE WHEN ${userFiles.processingStatus} = 'completed'
+            THEN jsonb_build_object('reprocessing', true, 'previous', coalesce(${userFiles.metadata}, '{}'::jsonb))
+            ELSE '{}'::jsonb END`,
       })
       .where(
         and(
@@ -65,7 +84,7 @@ export async function processFile(params: {
           ne(userFiles.processingStatus, "processing"),
         ),
       )
-      .returning({ id: userFiles.id });
+      .returning({ id: userFiles.id, metadata: userFiles.metadata });
 
     if (guardResult.length === 0) {
       // Another job is already processing this file -- exit early
@@ -74,12 +93,7 @@ export async function processFile(params: {
       });
       return { success: false, chunkCount: 0 };
     }
-
-    // Safety net: delete any existing chunks before reprocessing
-    // This catches QStash retries and any other processing path
-    await db.delete(fileChunks).where(eq(fileChunks.fileId, fileId));
-
-    logInfo("Cleared existing chunks before processing", { fileId });
+    wasCompleted = guardResult[0]!.metadata?.reprocessing === true;
 
     // Get file from database
     const [file] = await db
@@ -107,6 +121,10 @@ export async function processFile(params: {
       storagePath: file.storagePath,
     });
     if (!downloaded.ok) {
+      if (wasCompleted) {
+        await restoreAfterFailedReprocess(db, [fileId], STORAGE_MISSING_ERROR);
+        return { success: false, chunkCount: 0 };
+      }
       return abandonProcessing(fileId, STORAGE_MISSING_ERROR);
     }
     const buffer = downloaded.buffer;
@@ -116,11 +134,14 @@ export async function processFile(params: {
     // Stage 2: Extract text content (10-30%)
     await updateProgress(fileId, "extracting", 10);
     const ragService = createRAGService();
-    const pagedChunks = await withTimeout(
-      ragService.extractAndChunk(buffer, file.fileType),
+    const { chunks: pagedChunks, visual } = await withTimeout(
+      ragService.extractAndChunk(buffer, file.fileType, {
+        vision: visionOptions(fileId, file.userId, { wasCompleted }),
+      }),
       EXTRACTION_TIMEOUT_MS,
       `File extraction timed out after ${EXTRACTION_TIMEOUT_MS / 1000}s`,
     );
+    if (visual) logInfo("File vision step finished", { fileId, ...visual });
     await updateProgress(fileId, "extracting", 30);
 
     // Stage 3: Chunk text (30-40%)
@@ -165,29 +186,35 @@ export async function processFile(params: {
       }),
     );
 
-    await db.insert(fileChunks).values(chunkRecords).onConflictDoNothing();
     await updateProgress(fileId, "storing", 95, chunks.length, chunks.length);
 
-    // Update file status to completed
-    await db
-      .update(userFiles)
-      .set({
-        processingStatus: "completed",
-        metadata: {
-          chunkCount: chunks.length,
-          processedAt: new Date().toISOString(),
-          processingVersion: CURRENT_PROCESSING_VERSION,
-          processingProgress: {
-            stage: "storing",
-            percentage: 100,
-            currentChunk: chunks.length,
-            totalChunks: chunks.length,
-            startedAt: startTime,
-            lastUpdatedAt: new Date().toISOString(),
+    // One transaction: search sees the old chunks or the new ones, never a
+    // file with none (or both). This also clears what a failed earlier
+    // attempt or a QStash retry left behind.
+    await db.transaction(async (tx) => {
+      await tx.delete(fileChunks).where(eq(fileChunks.fileId, fileId));
+      await tx.insert(fileChunks).values(chunkRecords);
+      await tx
+        .update(userFiles)
+        .set({
+          processingStatus: "completed",
+          metadata: {
+            chunkCount: chunks.length,
+            processedAt: new Date().toISOString(),
+            processingVersion: CURRENT_PROCESSING_VERSION,
+            ...(visual ? { visual } : {}),
+            processingProgress: {
+              stage: "storing",
+              percentage: 100,
+              currentChunk: chunks.length,
+              totalChunks: chunks.length,
+              startedAt: startTime,
+              lastUpdatedAt: new Date().toISOString(),
+            },
           },
-        },
-      })
-      .where(eq(userFiles.id, fileId));
+        })
+        .where(eq(userFiles.id, fileId));
+    });
 
     logInfo("File processing completed", {
       fileId,
@@ -200,6 +227,25 @@ export async function processFile(params: {
     };
   } catch (error) {
     logError(error, "File processing failed", { fileId });
+
+    if (wasCompleted) {
+      // The chunk swap never committed, so the previous chunks are intact.
+      try {
+        await restoreAfterFailedReprocess(
+          db,
+          [fileId],
+          sanitizeProcessingError(error),
+        );
+      } catch (restoreError) {
+        logError(restoreError, "Failed to restore file after reprocess", {
+          fileId,
+        });
+      }
+      if (error instanceof VisionLimitError) {
+        return { success: false, chunkCount: 0 };
+      }
+      throw error;
+    }
 
     // Clean up any orphaned chunks from partial processing (per D-02)
     // Wrapped in its own try/catch so cleanup failure doesn't mask the original error (per D-03)
@@ -237,6 +283,10 @@ export async function processFile(params: {
       );
     }
 
+    // Not retried; see VisionLimitError.
+    if (error instanceof VisionLimitError) {
+      return { success: false, chunkCount: 0 };
+    }
     throw error;
   }
 }

@@ -7,10 +7,10 @@ import { resolve } from "node:path";
 const run = promisify(execFile);
 // Jest runs with cwd at the package root (apps/web), per the repo's test setup.
 const REPO_ROOT = resolve(process.cwd(), "../..");
-const RAG_SERVICE = resolve(REPO_ROOT, "packages/ai/src/rag-service.ts");
+const PDF_TEXT = resolve(REPO_ROOT, "packages/ai/src/pdf-text.ts");
 
 /**
- * `extractPDF` must not import the `pdf-parse` package ROOT.
+ * `extractPdfPages` must not import the `pdf-parse` package ROOT.
  *
  * pdf-parse@1.1.1's index.js decides it is in debug mode when `module.parent`
  * is falsy -- which is always, under ESM -- and then synchronously reads
@@ -24,10 +24,10 @@ const RAG_SERVICE = resolve(REPO_ROOT, "packages/ai/src/rag-service.ts");
  * so the debug block stays off and a root import looks fine here while failing
  * in production. So the check runs in a real Node ESM process instead, and the
  * specifier is read out of the source rather than hardcoded -- reverting
- * `extractPDF` to the package root fails this test.
+ * `extractPdfPages` to the package root fails this test.
  */
 describe("pdf-parse import", () => {
-  const source = readFileSync(RAG_SERVICE, "utf8");
+  const source = readFileSync(PDF_TEXT, "utf8");
   const specifier = source.match(
     /const pdfParse = \(await import\("([^"]+)"\)\)\.default;/,
   )?.[1];
