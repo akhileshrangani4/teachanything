@@ -17,9 +17,8 @@ interface PdfParsePage {
 }
 
 /**
- * pdf-parse's own `render_page`: items on the same baseline are joined, a new
- * baseline starts a new line. Kept identical so page text reads the same as it
- * did when pdf-parse produced it.
+ * Mirrors pdf-parse's default `render_page`, so page text reads the same as
+ * it did before: items on one baseline are joined, a new baseline is a new line.
  */
 async function renderPageText(page: PdfParsePage): Promise<string> {
   const content = await page.getTextContent({
@@ -67,7 +66,7 @@ export async function extractPdfPages(buffer: Buffer): Promise<string[]> {
       pages.set(page.pageNumber, text);
       return text;
     },
-  } as Parameters<typeof pdfParse>[1]);
+  });
 
   return Array.from(
     { length: data.numpages },

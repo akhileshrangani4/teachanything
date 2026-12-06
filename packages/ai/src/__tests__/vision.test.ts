@@ -58,13 +58,26 @@ describe("readWithVision", () => {
     expect(args.messages[0]!.content[1]!.mediaType).toBe("image/jpeg");
   });
 
-  it("turns NONE into no text", async () => {
-    generateText.mockResolvedValue({ text: "NONE", finishReason: "stop" });
+  it.each(["NONE", "NONE.", "**None**"])(
+    "turns %s into no text",
+    async (text) => {
+      generateText.mockResolvedValue({ text, finishReason: "stop" });
 
-    await expect(read("pageFigures")).resolves.toEqual({
-      text: "",
-      costUsd: 0,
+      await expect(read("pageFigures")).resolves.toEqual({
+        text: "",
+        costUsd: 0,
+      });
+    },
+  );
+
+  it("ignores a cost that is not a number", async () => {
+    generateText.mockResolvedValue({
+      text: "Figure: a graph",
+      finishReason: "stop",
+      providerMetadata: { openrouter: { usage: { cost: "0.1" } } },
     });
+
+    await expect(read("pageFigures")).resolves.toMatchObject({ costUsd: 0 });
   });
 
   it.each(["length", "content-filter", "other"])(

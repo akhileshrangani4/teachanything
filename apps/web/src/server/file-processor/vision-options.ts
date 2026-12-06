@@ -1,12 +1,10 @@
 import type { VisionOptions } from "@teachanything/ai";
 import { env } from "@/lib/env";
+import { logWarn } from "@/lib/logger";
 import { fileVisionRateLimit } from "@/server/rate-limit";
 import { updateProgress } from "./file-status";
 
-/**
- * Vision settings for one file: spend is charged to the file's owner against
- * the daily limit, and progress moves the "extracting" bar from 10% to 30%.
- */
+/** Spend is charged to the file owner's daily limit. */
 export function visionOptions(fileId: string, userId: string): VisionOptions {
   let reported = 10;
   return {
@@ -22,7 +20,12 @@ export function visionOptions(fileId: string, userId: string): VisionOptions {
       const percentage = 10 + Math.floor((done / total) * 20);
       if (percentage === reported) return;
       reported = percentage;
-      updateProgress(fileId, "extracting", percentage).catch(() => {});
+      updateProgress(fileId, "extracting", percentage).catch((error) =>
+        logWarn("Could not record vision progress", {
+          fileId,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
     },
   };
 }

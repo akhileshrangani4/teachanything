@@ -6,26 +6,20 @@ import { openPdfPages, type PdfPages } from "./pdf-pages";
 import { readWithVision, type VisionTask } from "./vision";
 
 /**
- * The vision step of file processing: reads PDF pages that have no text layer
- * (scans) and describes the diagrams and pictures in PDFs, Word and PowerPoint
- * files, so both become searchable text.
- *
  * Scanned pages are required content: if they cannot be read, the file fails
  * with a message saying why. Picture descriptions are extras: when they fail,
  * time out, or the budget says no, the file still finishes with its text.
  */
 
-/** Vision calls per file, scanned pages first. About $0.12 at the current model's price. */
+/** Vision calls per file, scanned pages first. */
 export const MAX_VISION_CALLS_PER_FILE = 60;
-/** Calls in flight at once. */
 const CONCURRENCY = 6;
 /** Wall-clock budget for the whole step, leaving room for embedding within the job's 300 s. */
-const DEFAULT_DEADLINE_MS = 120_000;
+export const VISION_DEADLINE_MS = 120_000;
 /** A page with fewer non-space characters than this has no real text layer. */
 const MIN_PAGE_TEXT_CHARS = 25;
 /** A text page needs pictures over at least this share of it to be worth describing. */
 const MIN_FIGURE_COVERAGE = 0.1;
-/** Ceiling for the OCR fallback on one scanned page; see `readScannedPage`. */
 const OCR_FALLBACK_TIMEOUT_MS = 30_000;
 
 export interface VisionOptions {
@@ -81,7 +75,6 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Run every job with bounded concurrency; stops starting new ones once aborted. */
 async function runJobs(
   jobs: Job[],
   options: VisionOptions,
@@ -118,11 +111,23 @@ async function runJobs(
   return { outcomes, costUsd };
 }
 
+let ocrQueue: Promise<unknown> = Promise.resolve();
+
 /**
- * A scanned page is required content, so when the vision model fails on it
- * (an outage, a truncated answer, or a refusal to transcribe) the page is
- * read with the local OCR engine instead.
- * OCR gets the text but not figure descriptions. Not tried after the deadline.
+ * Each OCR call starts its own tesseract worker, so fallbacks run one at a
+ * time: six at once during a provider outage would starve each other into
+ * their timeouts.
+ */
+function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
+  const run = ocrQueue.then(task, task);
+  ocrQueue = run.catch(() => {});
+  return run;
+}
+
+/**
+ * Vision failures on a required scan (an outage, a truncated answer, a
+ * refusal) fall back to local OCR, which gets the text but not figure
+ * descriptions. Not tried after the deadline.
  */
 async function readScannedPage(params: {
   apiKey: string;
@@ -137,15 +142,18 @@ async function readScannedPage(params: {
     logWarn("Vision model could not read a scanned page; using OCR", {
       error: errorMessage(error),
     });
-    const text = await recognizeImageText(params.image, params.mimeType, {
-      timeoutMs: OCR_FALLBACK_TIMEOUT_MS,
+    const text = await oneAtATime(() => {
+      params.signal.throwIfAborted();
+      return recognizeImageText(params.image, params.mimeType, {
+        timeoutMs: OCR_FALLBACK_TIMEOUT_MS,
+      });
     });
     return { text, costUsd: 0 };
   }
 }
 
 function deadlineSignal(options: VisionOptions): AbortSignal {
-  return AbortSignal.timeout(options.deadlineMs ?? DEFAULT_DEADLINE_MS);
+  return AbortSignal.timeout(options.deadlineMs ?? VISION_DEADLINE_MS);
 }
 
 function emptyStats(skipped = 0): VisualStats {
@@ -163,9 +171,8 @@ function hasText(page: string): boolean {
 }
 
 /**
- * Sort pages into scans (no text layer, but pictures) and text pages with
- * figures. Shares the step's deadline: a long textbook can take a while to
- * inspect, and running out of time only matters if scans were still unchecked.
+ * Shares the step's deadline: a long textbook can take a while to inspect,
+ * and running out of time only matters if scans were still unchecked.
  */
 async function classifyPages(
   pdf: PdfPages,
@@ -207,14 +214,13 @@ export async function readPdfVisuals(
   figures: Array<{ pageNumber: number; text: string }>;
   stats: VisualStats;
 }> {
-  const isAllText = pages.every(hasText);
   let pdf: PdfPages;
   try {
     pdf = await openPdfPages(buffer);
   } catch (error) {
-    // Nothing is lost on a PDF whose text all came through; a scan is unreadable.
-    if (!isAllText) throw error;
-    logWarn("Could not open PDF for picture descriptions", {
+    // The text layer came through pdf-parse, so keep it. A file with nothing
+    // in it fails downstream as "no readable text".
+    logWarn("Could not open PDF for the vision step", {
       error: errorMessage(error),
     });
     return { pages, figures: [], stats: emptyStats() };
@@ -260,15 +266,22 @@ export async function readPdfVisuals(
       signal,
     );
 
-    const failedScans = outcomes
-      .slice(0, scanned.length)
-      .flatMap((outcome) => (outcome.ok ? [] : [outcome.error]));
+    const scanOutcomes = outcomes.slice(0, scanned.length);
+    const failedScans = scanOutcomes.flatMap((outcome) =>
+      outcome.ok ? [] : [outcome.error],
+    );
     if (failedScans.length > 0) {
-      if (signal.aborted) {
+      // Out of time after real progress means the file is too big to finish.
+      // Out of time with nothing read is more likely an outage: retryable.
+      if (signal.aborted && scanOutcomes.some((outcome) => outcome.ok)) {
         throw new VisionLimitError(VISION_LIMIT_MESSAGES.tooSlow);
       }
+      logWarn("Scanned pages could not be read", {
+        failed: failedScans.length,
+        error: errorMessage(failedScans[0]),
+      });
       throw new Error(
-        `Could not read ${failedScans.length} scanned page(s): ${errorMessage(failedScans[0])}`,
+        `Could not read ${failedScans.length} scanned page(s) of this PDF`,
       );
     }
 

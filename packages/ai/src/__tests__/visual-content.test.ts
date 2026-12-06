@@ -189,23 +189,42 @@ describe("readPdfVisuals", () => {
 
     await expect(
       readPdfVisuals(pdf, ["", ""], { apiKey: "k" }),
-    ).rejects.toThrow("Could not read 1 scanned page(s): ocr down");
+    ).rejects.toThrow("Could not read 1 scanned page(s) of this PDF");
     expect(destroy).toHaveBeenCalled();
   });
 
-  it("fails a scan that runs out of time, without retrying it with OCR", async () => {
-    coverage = [1];
-    readWithVision.mockImplementation(
-      ({ signal }) =>
-        new Promise((_, reject) =>
-          signal!.addEventListener("abort", () => reject(signal!.reason)),
-        ),
+  /** Page 1 answers; every other page hangs until the deadline aborts it. */
+  function onlyFirstPageAnswers() {
+    readWithVision.mockImplementation(({ image, signal }) =>
+      image.toString() === "1"
+        ? Promise.resolve({ text: "page", costUsd: 0 })
+        : new Promise((_, reject) =>
+            signal!.addEventListener("abort", () => reject(signal!.reason)),
+          ),
     );
+  }
+
+  it("fails a scan that runs out of time after progress, without OCR or a retry", async () => {
+    coverage = [1, 1];
+    onlyFirstPageAnswers();
 
     await expect(
-      readPdfVisuals(pdf, [""], { apiKey: "k", deadlineMs: 20 }),
+      readPdfVisuals(pdf, ["", ""], { apiKey: "k", deadlineMs: 20 }),
     ).rejects.toThrow(new VisionLimitError(VISION_LIMIT_MESSAGES.tooSlow));
     expect(recognizeImageText).not.toHaveBeenCalled();
+  });
+
+  it("leaves a scan retryable when the deadline passes with nothing read (an outage)", async () => {
+    coverage = [0, 1];
+    onlyFirstPageAnswers();
+
+    const result = readPdfVisuals(pdf, [TEXT, ""], {
+      apiKey: "k",
+      deadlineMs: 20,
+    });
+
+    await expect(result).rejects.toThrow("Could not read 1 scanned page(s)");
+    await expect(result).rejects.not.toBeInstanceOf(VisionLimitError);
   });
 
   it("keeps a text PDF whose pages cannot be opened for pictures", async () => {
@@ -217,12 +236,12 @@ describe("readPdfVisuals", () => {
     expect(result.figures).toEqual([]);
   });
 
-  it("fails a scan whose pages cannot be opened", async () => {
+  it("keeps the text layer when the PDF cannot be opened, even with blank pages", async () => {
     openError = new Error("bad xref");
 
-    await expect(readPdfVisuals(pdf, [""], { apiKey: "k" })).rejects.toThrow(
-      "bad xref",
-    );
+    const result = await readPdfVisuals(pdf, [TEXT, ""], { apiKey: "k" });
+
+    expect(result.pages).toEqual([TEXT, ""]);
   });
 
   it("reports progress after every call", async () => {

@@ -5,7 +5,7 @@ import { readImageInfo } from "./image-dimensions";
 
 /**
  * Pull the pictures a Word (.docx) or PowerPoint (.pptx) file actually shows,
- * so the vision step can describe them. Adapted from #550.
+ * so the vision step can describe them.
  *
  * Both formats are ZIP archives: pictures live under `word/media/` or
  * `ppt/media/`, and a slide or the document body points at them through an
@@ -50,7 +50,6 @@ function decode(entry?: Uint8Array): string {
   return entry ? Buffer.from(entry).toString("utf8") : "";
 }
 
-/** Relationship id to archive path, from a `.rels` file. */
 function parseRelationships(xml: string, sourcePart: string) {
   const relationships = new Map<string, string>();
   for (const [tag] of xml.matchAll(/<Relationship\b[^>]*>/g)) {

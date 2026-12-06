@@ -30,6 +30,7 @@ const readOfficeVisuals = jest.fn<
 >();
 
 let pageTexts: string[] = [];
+let wordText = "Week 4 notes";
 jest.unstable_mockModule("../visual-content", () => ({
   readPdfVisuals,
   readOfficeVisuals,
@@ -38,7 +39,7 @@ jest.unstable_mockModule("../pdf-text", () => ({
   extractPdfPages: async () => pageTexts,
 }));
 jest.unstable_mockModule("mammoth", () => ({
-  extractRawText: async () => ({ value: "Week 4 notes" }),
+  extractRawText: async () => ({ value: wordText }),
 }));
 
 const { RAGService } = await import("../rag-service");
@@ -53,6 +54,7 @@ describe("extractAndChunk with the vision step", () => {
   beforeEach(() => {
     readPdfVisuals.mockReset();
     readOfficeVisuals.mockReset();
+    wordText = "Week 4 notes";
   });
 
   it("chunks scans as page text and figures as labelled chunks on their page", async () => {
@@ -128,6 +130,29 @@ describe("extractAndChunk with the vision step", () => {
       { content: "Week 4 notes" },
       { content: "[Figure description, image 1]\nFigure: architecture." },
     ]);
+  });
+
+  it("indexes a Word document that is only pictures", async () => {
+    wordText = "";
+    readOfficeVisuals.mockResolvedValue({
+      figures: [{ location: "image 1", text: "Figure: a food web." }],
+      stats,
+    });
+
+    const { chunks } = await service.extractAndChunk(zip, DOCX, vision);
+
+    expect(chunks).toEqual([
+      { content: "[Figure description, image 1]\nFigure: a food web." },
+    ]);
+  });
+
+  it("still fails a Word document with no text and no usable pictures", async () => {
+    wordText = "";
+    readOfficeVisuals.mockResolvedValue({ figures: [], stats });
+
+    await expect(service.extractAndChunk(zip, DOCX, vision)).rejects.toThrow(
+      "Word document contains no readable text content",
+    );
   });
 
   it("does not run the vision step on plain text files", async () => {

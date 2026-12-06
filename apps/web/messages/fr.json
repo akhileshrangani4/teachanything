@@ -440,6 +440,7 @@
       "scanTooManyPages": "Ce PDF contient plus de pages numérisées que ce qui peut être lu dans un seul fichier (60 au maximum). Divisez-le en PDF plus petits et téléversez-les séparément.",
       "scanDailyLimit": "La limite quotidienne de lecture de pages numérisées est atteinte. Réessayez de téléverser ce fichier demain.",
       "scanTooSlow": "La lecture des pages numérisées de ce PDF a pris trop de temps. Divisez-le en PDF plus petits et téléversez-les séparément.",
+      "scanUnreadable": "Certaines pages numérisées de ce PDF n'ont pas pu être lues. Réessayez de le téléverser plus tard.",
       "formatMismatch": "Ce fichier n’est pas au format qu’indique son nom. En général, cela signifie qu’il a été renommé, par exemple un PDF enregistré en .pptx. Ouvrez-le, enregistrez-le à nouveau dans le format indiqué par son nom, puis importez-le de nouveau.",
       "emptyFile": "Ce fichier est vide. Vérifiez qu’il s’ouvre sur votre ordinateur, puis importez-le de nouveau.",
       "invalidPdf": "Ce fichier n’est pas un PDF lisible : il est peut-être tronqué ou endommagé. Essayez de le réexporter ou de le télécharger à nouveau.",

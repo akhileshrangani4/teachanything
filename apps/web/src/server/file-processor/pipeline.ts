@@ -4,6 +4,7 @@ import { eq, ne, and } from "drizzle-orm";
 import {
   createOpenRouterClient,
   createRAGService,
+  VISION_DEADLINE_MS,
   VisionLimitError,
 } from "@teachanything/ai";
 import { env } from "@/lib/env";
@@ -22,12 +23,11 @@ import { embedChunksInBatches } from "./embedding";
 import { visionOptions } from "./vision-options";
 
 /**
- * Text extraction plus the vision step, which has its own 120 s deadline (see
- * visual-content.ts) and aborts its calls when it fires. This outer limit only
- * stops waiting, so it sits above that, and still leaves the 300 s job room
- * to embed and store.
+ * Text extraction plus the vision step. The vision step aborts its own calls
+ * at its deadline; this outer limit only stops waiting, so it sits a minute
+ * above that and still leaves the 300 s job room to embed and store.
  */
-const EXTRACTION_TIMEOUT_MS = 180_000;
+const EXTRACTION_TIMEOUT_MS = VISION_DEADLINE_MS + 60_000;
 
 function withTimeout<T>(
   promise: Promise<T>,
@@ -252,8 +252,7 @@ export async function processFile(params: {
       );
     }
 
-    // The owner has to act (split the file, wait for the daily limit): a
-    // QStash retry would fail the same way and pay for the vision calls again.
+    // Not retried; see VisionLimitError.
     if (error instanceof VisionLimitError) {
       return { success: false, chunkCount: 0 };
     }

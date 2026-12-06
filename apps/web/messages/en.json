@@ -440,6 +440,7 @@
       "scanTooManyPages": "This PDF has more scanned pages than can be read in one file (up to 60). Split it into smaller PDFs and upload them separately.",
       "scanDailyLimit": "Today's limit for reading scanned pages has been reached. Try uploading this file again tomorrow.",
       "scanTooSlow": "Reading the scanned pages of this PDF took too long. Split it into smaller PDFs and upload them separately.",
+      "scanUnreadable": "Some scanned pages of this PDF could not be read. Try uploading it again later.",
       "formatMismatch": "This file is not the format it says it is. That usually means it was renamed, for example a PDF saved as a .pptx. Open it, save it again in the format its name says, and upload it once more.",
       "emptyFile": "This file is empty. Check that it opens on your computer, then upload it again.",
       "invalidPdf": "This file is not a readable PDF -- it may be truncated or corrupt. Try re-exporting or re-downloading it.",

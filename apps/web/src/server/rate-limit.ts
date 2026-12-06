@@ -57,11 +57,9 @@ export const fileUploadRateLimit = createLimiter({
   prefix: "@ratelimit/file-upload",
 });
 
-// Vision model calls during file processing (scanned PDF pages and picture
-// descriptions), per file owner. Each call is one token, consumed in bulk with
-// `limit(userId, { rate: calls })`. At about $0.002 per call, 200 a day caps
-// one professor at roughly $0.40/day, against a $30/month AI budget shared by
-// everyone. 200 also clears the largest single file (60 calls).
+// Vision model calls (scanned PDF pages, picture descriptions) per file owner
+// per day, about $0.40 at today's price. Must stay above
+// MAX_VISION_CALLS_PER_FILE (60) so the largest file can still run.
 export const fileVisionRateLimit = createLimiter({
   window: [200, "1 d"],
   prefix: "@ratelimit/file-vision",

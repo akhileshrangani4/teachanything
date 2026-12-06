@@ -43,6 +43,7 @@ describe("storedFileErrorMessage", () => {
   });
 
   it.each([
+    ["Could not read 2 scanned page(s) of this PDF", "scanUnreadable"],
     ["something timed out", "timedOut"],
     ["no readable text in file", "noReadableText"],
     ["bytes do not match the file type", "formatMismatch"],

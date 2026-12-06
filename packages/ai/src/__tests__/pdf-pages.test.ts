@@ -9,7 +9,9 @@ import { extractPdfPages } from "../pdf-text";
  * (with @napi-rs/canvas) for picture coverage and rendering. No network.
  *
  * text.pdf: three pages of text. scan.pdf: one page that is only a picture of
- * text. figure.pdf: one page of text with a diagram across most of it.
+ * text. bitonal-scan.pdf: a full-page 1-bit image mask, the way CCITT/JBIG2
+ * scanners write pages. figure.pdf: one page of text with a diagram across
+ * most of it.
  */
 jest.setTimeout(30_000);
 
@@ -49,6 +51,7 @@ describe("openPdfPages", () => {
 
     expect(await coverage("text.pdf")).toEqual([0, 0, 0]);
     expect((await coverage("scan.pdf"))[0]).toBeCloseTo(1, 2);
+    expect(await coverage("bitonal-scan.pdf")).toEqual([1]);
     const [figure] = await coverage("figure.pdf");
     expect(figure).toBeGreaterThan(0.1);
     expect(figure).toBeLessThan(1);
@@ -86,6 +89,7 @@ describe("pictureCoverage", () => {
     paintFormXObjectEnd: 5,
     paintImageXObject: 6,
     paintInlineImageXObject: 7,
+    paintImageMaskXObject: 8,
   };
   const page = 100 * 100;
 
@@ -113,6 +117,17 @@ describe("pictureCoverage", () => {
       null, // painted at identity: one point, ignored as decoration
     ];
     expect(pictureCoverage(fn, args, page, ops)).toBeCloseTo(0.2);
+  });
+
+  it("counts a full-page image mask, which is how bitonal scans are painted", () => {
+    expect(
+      pictureCoverage(
+        [1, 3, 8, 2],
+        [null, [100, 0, 0, 100, 0, 0], null, null],
+        page,
+        ops,
+      ),
+    ).toBe(1);
   });
 
   it("ignores pictures too small to be figures, and caps at 1", () => {

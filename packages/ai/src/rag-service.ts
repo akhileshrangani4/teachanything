@@ -139,10 +139,7 @@ export class RAGService {
     }
   }
 
-  /**
-   * Sanitized text of each PDF page, in page order. Wraps any failure in the
-   * "Failed to extract PDF content" message the owner-facing sanitizer keys on.
-   */
+  /** Sanitized text of each PDF page, in page order. */
   private async readPdfPages(buffer: Buffer): Promise<string[]> {
     try {
       const pages = await extractPdfPages(buffer);
@@ -346,9 +343,7 @@ export class RAGService {
    * Extract + chunk a file. PDFs get page-aware chunks (pageNumber set); all other
    * types get plain chunks (pageNumber undefined).
    *
-   * With `vision`, scanned PDF pages are read by the vision model and the
-   * pictures in PDFs, Word and PowerPoint files are described, each picture
-   * description becoming its own chunk (see visual-content.ts).
+   * With `vision`, adds scan transcriptions and figure-description chunks.
    */
   async extractAndChunk(
     buffer: Buffer,
@@ -358,18 +353,41 @@ export class RAGService {
     if (mimeType === "application/pdf") {
       return this.extractAndChunkPdf(buffer, options.vision);
     }
-    const content = await this.extractContent(buffer, mimeType);
-    const chunks: PagedChunk[] = (await this.chunkText(content)).map((c) => ({
-      content: c,
-    }));
     if (!options.vision || !OFFICE_MIME_TYPES.has(mimeType)) {
-      return { chunks };
+      const content = await this.extractContent(buffer, mimeType);
+      return {
+        chunks: (await this.chunkText(content)).map((c) => ({ content: c })),
+      };
+    }
+    return this.extractAndChunkOffice(buffer, mimeType, options.vision);
+  }
+
+  /**
+   * A deck or document can be all pictures, so "no readable text" only fails
+   * the file once its pictures turn out to have nothing to say either.
+   */
+  private async extractAndChunkOffice(
+    buffer: Buffer,
+    mimeType: string,
+    vision: VisionOptions,
+  ): Promise<ExtractedFile> {
+    let content = "";
+    let noTextError: unknown;
+    try {
+      content = await this.extractContent(buffer, mimeType);
+    } catch (error) {
+      if (!String(error).includes("no readable text content")) throw error;
+      noTextError = error;
     }
     const { figures, stats } = await readOfficeVisuals(
       buffer,
       mimeType,
-      options.vision,
+      vision,
     );
+    if (noTextError && figures.length === 0) throw noTextError;
+    const chunks: PagedChunk[] = content
+      ? (await this.chunkText(content)).map((c) => ({ content: c }))
+      : [];
     for (const figure of figures) {
       for (const content of await this.figureChunks(
         figure.location,
@@ -411,7 +429,6 @@ export class RAGService {
         chunks.push({ content, pageNumber: figure.pageNumber });
       }
     }
-    // Keep each page's figure chunks next to its text chunks.
     chunks.sort((a, b) => a.pageNumber - b.pageNumber);
     return { chunks, visual };
   }

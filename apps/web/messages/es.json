@@ -440,6 +440,7 @@
       "scanTooManyPages": "Este PDF tiene más páginas escaneadas de las que se pueden leer en un solo archivo (60 como máximo). Divídelo en PDF más pequeños y súbelos por separado.",
       "scanDailyLimit": "Se alcanzó el límite diario de lectura de páginas escaneadas. Vuelve a subir este archivo mañana.",
       "scanTooSlow": "La lectura de las páginas escaneadas de este PDF tardó demasiado. Divídelo en PDF más pequeños y súbelos por separado.",
+      "scanUnreadable": "No se pudieron leer algunas páginas escaneadas de este PDF. Vuelve a subirlo más tarde.",
       "formatMismatch": "Este archivo no tiene el formato que indica su nombre. Normalmente significa que se le cambió el nombre, por ejemplo, un PDF guardado como .pptx. Ábralo, guárdelo de nuevo en el formato que indica su nombre y vuelva a subirlo.",
       "emptyFile": "Este archivo está vacío. Compruebe que se abre en su equipo y vuelva a subirlo.",
       "invalidPdf": "Este archivo no es un PDF legible: puede estar truncado o dañado. Intente volver a exportarlo o a descargarlo.",

@@ -12,7 +12,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist/types/src/display/api";
  * can only cost the picture descriptions, never a PDF's text.
  */
 
-/** Render at 150 DPI: enough for a model to read body text off a scan. */
+/** Enough for the model to read body text off a scan. */
 const RENDER_DPI = 150;
 /** Longest side of a rendered page, so a poster-size page stays a normal image. */
 const MAX_RENDER_SIDE_PX = 1600;
@@ -46,6 +46,7 @@ export interface PictureOps {
   paintFormXObjectEnd: number;
   paintImageXObject: number;
   paintInlineImageXObject: number;
+  paintImageMaskXObject: number;
 }
 
 /**
@@ -54,8 +55,9 @@ export interface PictureOps {
  * An image is painted into the unit square of the current transformation
  * matrix, so its area on the page is |det(CTM)|. Tracks the CTM through
  * save/restore, `cm` transforms and form XObjects. Overlapping pictures are
- * double-counted; the result is capped at 1. Image masks are ignored: they are
- * stencils, usually glyphs or shading, not pictures.
+ * double-counted; the result is capped at 1. Image masks count: a bitonal
+ * (CCITT or JBIG2) scan is painted as one, and glyph-sized masks fall under
+ * `MIN_PICTURE_SHARE` anyway.
  */
 export function pictureCoverage(
   fnArray: number[],
@@ -88,7 +90,8 @@ export function pictureCoverage(
         break;
       }
       case ops.paintImageXObject:
-      case ops.paintInlineImageXObject: {
+      case ops.paintInlineImageXObject:
+      case ops.paintImageMaskXObject: {
         const share = Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]) / pageArea;
         if (share >= MIN_PICTURE_SHARE) covered += share;
         break;
@@ -136,9 +139,7 @@ interface NodeCanvasDoc {
 
 export interface PdfPages {
   numPages: number;
-  /** Share of the page covered by pictures; see `pictureCoverage`. */
   pictureCoverage(pageNumber: number): Promise<number>;
-  /** The page as a JPEG, at most `MAX_RENDER_SIDE_PX` on its longest side. */
   renderJpeg(pageNumber: number): Promise<Buffer>;
   destroy(): Promise<void>;
 }
@@ -182,12 +183,15 @@ export async function openPdfPages(buffer: Buffer): Promise<PdfPages> {
         Math.ceil(viewport.width),
         Math.ceil(viewport.height),
       );
-      await page.render({
-        canvasContext: context,
-        canvas: canvas as unknown as HTMLCanvasElement,
-        viewport,
-      }).promise;
-      page.cleanup();
+      try {
+        await page.render({
+          canvasContext: context,
+          canvas: canvas as unknown as HTMLCanvasElement,
+          viewport,
+        }).promise;
+      } finally {
+        page.cleanup();
+      }
       return canvas.toBuffer("image/jpeg", JPEG_QUALITY);
     },
 

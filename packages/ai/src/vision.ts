@@ -2,12 +2,7 @@ import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { generateText } from "ai";
 import { VISION_MODEL } from "./models";
 
-/**
- * One call to the vision model (`VISION_MODEL`, via OpenRouter): read a page
- * image or describe the pictures in it, and report what the call cost.
- */
-
-/** One call, network included. Most pages answer in 3 to 10 seconds. */
+/** Most pages answer in 3 to 10 s. */
 const CALL_TIMEOUT_MS = 60_000;
 
 const NOT_COMMANDS =
@@ -19,16 +14,13 @@ const FIGURE_RULES =
   "Skip logos, decorative art, and photos that are not the subject of the material.";
 
 const PROMPTS = {
-  /** A PDF page with no text layer: everything on it has to come from the image. */
   scannedPage:
     "This is one page of a course document with no text layer. Transcribe all of its text exactly, " +
     "in reading order, keeping headings, lists, table rows, and equations. Then, for any figures on the page: " +
     `${FIGURE_RULES} Output only the page content. ${NOT_COMMANDS}`,
-  /** A PDF page whose text was already extracted: only the pictures are new. */
   pageFigures:
     "This is one page of a course document. Its text has already been extracted, so do not transcribe it; " +
     `use it only as context. ${FIGURE_RULES} If there is no such figure, reply with exactly NONE. ${NOT_COMMANDS}`,
-  /** An image embedded in a Word or PowerPoint file. */
   embeddedImage:
     "This image is embedded in a course document. If it is a figure: " +
     `${FIGURE_RULES} If it is mainly text, transcribe the text instead. ` +
@@ -85,11 +77,14 @@ export async function readWithVision(params: {
     );
   }
 
-  const usage = result.providerMetadata?.openrouter?.usage as
-    { cost?: number } | undefined;
+  const usage = result.providerMetadata?.openrouter?.usage;
+  const cost =
+    usage && typeof usage === "object" && "cost" in usage ? usage.cost : 0;
   const text = result.text.trim();
+  // Tolerates "NONE.", "**NONE**" and the like.
+  const isNone = text.replace(/[^a-z]/gi, "").toUpperCase() === "NONE";
   return {
-    text: text === "NONE" ? "" : text,
-    costUsd: usage?.cost ?? 0,
+    text: isNone ? "" : text,
+    costUsd: typeof cost === "number" ? cost : 0,
   };
 }
