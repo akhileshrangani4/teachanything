@@ -3,7 +3,30 @@ import { logWarn, logError } from "@teachanything/logger";
 import { assertFileSignature } from "./file-signature";
 import { recognizeImageText } from "./image-ocr";
 import type { OpenRouterClient } from "./openrouter-client";
+import { extractPdfPages } from "./pdf-text";
 import { CHARS_PER_TOKEN } from "./token-budget";
+import {
+  readOfficeVisuals,
+  readPdfVisuals,
+  type VisionOptions,
+  type VisualStats,
+} from "./visual-content";
+
+export interface PagedChunk {
+  content: string;
+  pageNumber?: number;
+}
+
+export interface ExtractedFile {
+  chunks: PagedChunk[];
+  /** Present when the vision step ran; what it read and what it cost. */
+  visual?: VisualStats;
+}
+
+const OFFICE_MIME_TYPES = new Set([
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+]);
 
 /** Recursive node type for officeparser AST */
 interface OfficeparserNode {
@@ -67,18 +90,6 @@ export class RAGService {
   }
 
   /**
-   * Like sanitizeText but preserves form-feed (\f, \x0C) characters so PDF page
-   * boundaries survive sanitization. Per-page text is sanitized normally (with
-   * sanitizeText) once pages are split in chunkPagedText.
-   */
-  private sanitizeTextPreservingFormFeed(text: string): string {
-    return text
-      .replace(/\0/g, "")
-      .replace(/[\x01-\x08\x0B\x0E-\x1F\x7F]/g, " ") // \x0C (\f) preserved
-      .trim();
-  }
-
-  /**
    * Extract text content from various file types
    */
   async extractContent(buffer: Buffer, mimeType: string): Promise<string> {
@@ -129,72 +140,31 @@ export class RAGService {
   }
 
   /**
-   * Extract text from PDF files
+   * Sanitized text of each PDF page, in page order. Wraps any failure in the
+   * "Failed to extract PDF content" message the owner-facing sanitizer keys on.
    */
-  private async extractPDF(buffer: Buffer): Promise<string> {
+  private async readPdfPages(buffer: Buffer): Promise<string[]> {
     try {
-      // Ensure we have a valid Buffer instance
-      if (!Buffer.isBuffer(buffer)) {
-        throw new Error("Invalid buffer: expected Buffer instance");
-      }
-
-      if (buffer.length === 0) {
-        throw new Error("Empty buffer: cannot extract PDF from empty buffer");
-      }
-
-      // Verify it looks like a PDF by checking the PDF header
-      const pdfHeader = buffer.subarray(0, 4).toString();
-      if (pdfHeader !== "%PDF") {
-        throw new Error(
-          `Invalid PDF format: expected PDF header, got "${pdfHeader}"`,
-        );
-      }
-
-      // Import the implementation module directly, NOT the package root.
-      //
-      // pdf-parse@1.1.1's index.js runs `let isDebugMode = !module.parent` at
-      // module scope. Under ESM (`"type": "module"` + dynamic import) there is
-      // no `module.parent`, so debug mode switches itself on and the file
-      // synchronously does:
-      //
-      //   Fs.readFileSync('./test/data/05-versions-space.pdf')
-      //
-      // That path is relative to the PROCESS CWD, but the fixture only ever
-      // exists inside the package (node_modules/pdf-parse/test/data/). The
-      // server's CWD is the app root -- `.next/standalone` in this app's
-      // `output: "standalone"` build -- so the read always misses and the
-      // import throws ENOENT before a single byte of the upload is touched.
-      // Every PDF then fails to process, whatever it contains. (pdf-parse is in
-      // `serverExternalPackages`, so it is loaded from node_modules by real
-      // Node at runtime rather than bundled, which is what exposes this.)
-      //
-      // `lib/pdf-parse.js` is the parser that index.js re-exports, so importing
-      // it skips the debug block entirely. Keep this subpath import; there is a
-      // regression test that loads this exact specifier in a bare Node process.
-      const pdfParse = (await import("pdf-parse/lib/pdf-parse.js")).default;
-
-      // Pass the buffer directly - pdf-parse accepts Buffer instances
-      const data = await pdfParse(buffer);
-
-      if (!data || !data.text) {
-        throw new Error("PDF parsing returned no text content");
-      }
-
-      // Sanitize the text to remove null bytes and other problematic characters,
-      // but preserve form-feed (\f) page boundaries for page-aware chunking (#271)
-      const sanitizedText = this.sanitizeTextPreservingFormFeed(data.text);
-
-      if (!sanitizedText) {
-        throw new Error("PDF contains no readable text content");
-      }
-
-      return sanitizedText;
+      const pages = await extractPdfPages(buffer);
+      return pages.map((page) => this.sanitizeText(page));
     } catch (error) {
       logError(error, "PDF extraction error");
       throw new Error(
         `Failed to extract PDF content: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+  }
+
+  /**
+   * Text of a PDF's text layer, pages separated by form feeds (\f) so
+   * page-aware chunking can find the boundaries.
+   */
+  private async extractPDF(buffer: Buffer): Promise<string> {
+    const pages = await this.readPdfPages(buffer);
+    if (pages.every((page) => !page)) {
+      throw new Error("PDF contains no readable text content");
+    }
+    return pages.join("\f");
   }
 
   /**
@@ -375,21 +345,85 @@ export class RAGService {
   /**
    * Extract + chunk a file. PDFs get page-aware chunks (pageNumber set); all other
    * types get plain chunks (pageNumber undefined).
+   *
+   * With `vision`, scanned PDF pages are read by the vision model and the
+   * pictures in PDFs, Word and PowerPoint files are described, each picture
+   * description becoming its own chunk (see visual-content.ts).
    */
   async extractAndChunk(
     buffer: Buffer,
     mimeType: string,
-  ): Promise<Array<{ content: string; pageNumber?: number }>> {
+    options: { vision?: VisionOptions } = {},
+  ): Promise<ExtractedFile> {
     if (mimeType === "application/pdf") {
-      const text = await this.extractPDF(buffer);
-      const paged = await this.chunkPagedText(text);
-      if (paged.length > 0) return paged;
-      const flat = await this.chunkText(text);
-      return flat.map((content) => ({ content, pageNumber: 1 }));
+      return this.extractAndChunkPdf(buffer, options.vision);
     }
     const content = await this.extractContent(buffer, mimeType);
-    const chunks = await this.chunkText(content);
-    return chunks.map((c) => ({ content: c }));
+    const chunks: PagedChunk[] = (await this.chunkText(content)).map((c) => ({
+      content: c,
+    }));
+    if (!options.vision || !OFFICE_MIME_TYPES.has(mimeType)) {
+      return { chunks };
+    }
+    const { figures, stats } = await readOfficeVisuals(
+      buffer,
+      mimeType,
+      options.vision,
+    );
+    for (const figure of figures) {
+      for (const content of await this.figureChunks(
+        figure.location,
+        figure.text,
+      )) {
+        chunks.push({ content });
+      }
+    }
+    return { chunks, visual: stats };
+  }
+
+  private async extractAndChunkPdf(
+    buffer: Buffer,
+    vision: VisionOptions | undefined,
+  ): Promise<ExtractedFile> {
+    let pages = await this.readPdfPages(buffer);
+    let figures: Array<{ pageNumber: number; text: string }> = [];
+    let visual: VisualStats | undefined;
+    if (vision) {
+      ({
+        pages,
+        figures,
+        stats: visual,
+      } = await readPdfVisuals(buffer, pages, vision));
+      pages = pages.map((page) => this.sanitizeText(page));
+    }
+    if (pages.every((page) => !page) && figures.length === 0) {
+      throw new Error(
+        "Failed to extract PDF content: PDF contains no readable text content",
+      );
+    }
+
+    const chunks = await this.chunkPagedText(pages.join("\f"));
+    for (const figure of figures) {
+      for (const content of await this.figureChunks(
+        `page ${figure.pageNumber}`,
+        figure.text,
+      )) {
+        chunks.push({ content, pageNumber: figure.pageNumber });
+      }
+    }
+    // Keep each page's figure chunks next to its text chunks.
+    chunks.sort((a, b) => a.pageNumber - b.pageNumber);
+    return { chunks, visual };
+  }
+
+  /**
+   * A picture description, labelled so a search hit (and the model reading it)
+   * knows it describes a figure rather than quoting the document.
+   */
+  private async figureChunks(location: string, text: string) {
+    const label = `[Figure description, ${location}]`;
+    const parts = await this.textSplitter.splitText(this.sanitizeText(text));
+    return parts.map((part) => `${label}\n${part}`);
   }
 
   /**

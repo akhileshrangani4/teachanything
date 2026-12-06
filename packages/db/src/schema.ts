@@ -237,6 +237,14 @@ export const userFiles = pgTable(
         error?: string;
         chunkCount?: number;
         processedAt?: string;
+        // What the vision step read and what it cost (visual-content.ts)
+        visual?: {
+          model: string;
+          scannedPages: number;
+          figures: number;
+          skipped: number;
+          costUsd: number;
+        };
         // Processing progress tracking
         processingProgress?: {
           stage:

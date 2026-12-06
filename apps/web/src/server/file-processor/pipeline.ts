@@ -1,7 +1,11 @@
 import { db } from "@teachanything/db";
 import { userFiles, fileChunks } from "@teachanything/db/schema";
 import { eq, ne, and } from "drizzle-orm";
-import { createOpenRouterClient, createRAGService } from "@teachanything/ai";
+import {
+  createOpenRouterClient,
+  createRAGService,
+  VisionLimitError,
+} from "@teachanything/ai";
 import { env } from "@/lib/env";
 import { logInfo, logError } from "@/lib/logger";
 import {
@@ -15,8 +19,15 @@ import {
 } from "./file-status";
 import { downloadFileBuffer } from "./storage-download";
 import { embedChunksInBatches } from "./embedding";
+import { visionOptions } from "./vision-options";
 
-const EXTRACTION_TIMEOUT_MS = 60_000;
+/**
+ * Text extraction plus the vision step, which has its own 120 s deadline (see
+ * visual-content.ts) and aborts its calls when it fires. This outer limit only
+ * stops waiting, so it sits above that, and still leaves the 300 s job room
+ * to embed and store.
+ */
+const EXTRACTION_TIMEOUT_MS = 180_000;
 
 function withTimeout<T>(
   promise: Promise<T>,
@@ -116,11 +127,14 @@ export async function processFile(params: {
     // Stage 2: Extract text content (10-30%)
     await updateProgress(fileId, "extracting", 10);
     const ragService = createRAGService();
-    const pagedChunks = await withTimeout(
-      ragService.extractAndChunk(buffer, file.fileType),
+    const { chunks: pagedChunks, visual } = await withTimeout(
+      ragService.extractAndChunk(buffer, file.fileType, {
+        vision: visionOptions(fileId, file.userId),
+      }),
       EXTRACTION_TIMEOUT_MS,
       `File extraction timed out after ${EXTRACTION_TIMEOUT_MS / 1000}s`,
     );
+    if (visual) logInfo("File vision step finished", { fileId, ...visual });
     await updateProgress(fileId, "extracting", 30);
 
     // Stage 3: Chunk text (30-40%)
@@ -177,6 +191,7 @@ export async function processFile(params: {
           chunkCount: chunks.length,
           processedAt: new Date().toISOString(),
           processingVersion: CURRENT_PROCESSING_VERSION,
+          ...(visual ? { visual } : {}),
           processingProgress: {
             stage: "storing",
             percentage: 100,
@@ -237,6 +252,11 @@ export async function processFile(params: {
       );
     }
 
+    // The owner has to act (split the file, wait for the daily limit): a
+    // QStash retry would fail the same way and pay for the vision calls again.
+    if (error instanceof VisionLimitError) {
+      return { success: false, chunkCount: 0 };
+    }
     throw error;
   }
 }
