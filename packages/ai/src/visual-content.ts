@@ -1,9 +1,16 @@
 import { logWarn } from "@teachanything/logger";
-import { recognizeImageText } from "./image-ocr";
 import { VISION_MODEL } from "./models";
 import { extractOfficeImages } from "./office-images";
 import { openPdfPages, type PdfPages } from "./pdf-pages";
-import { readWithVision, type VisionTask } from "./vision";
+import type { VisionResult } from "./vision";
+import {
+  errorMessage,
+  reserveUncached,
+  runJobs,
+  withCachedResults,
+} from "./vision-jobs";
+
+export type { VisionResult } from "./vision";
 
 /**
  * Scanned pages are required content: if they cannot be read, the file fails
@@ -13,14 +20,12 @@ import { readWithVision, type VisionTask } from "./vision";
 
 /** Vision calls per file, scanned pages first. */
 export const MAX_VISION_CALLS_PER_FILE = 60;
-const CONCURRENCY = 6;
 /** Wall-clock budget for the whole step, leaving room for embedding within the job's 300 s. */
 export const VISION_DEADLINE_MS = 120_000;
 /** A page with fewer non-space characters than this has no real text layer. */
 const MIN_PAGE_TEXT_CHARS = 25;
 /** A text page needs pictures over at least this share of it to be worth describing. */
 const MIN_FIGURE_COVERAGE = 0.1;
-const OCR_FALLBACK_TIMEOUT_MS = 30_000;
 
 export interface VisionOptions {
   apiKey: string;
@@ -31,6 +36,23 @@ export interface VisionOptions {
    */
   reserveCalls?: (count: number) => Promise<boolean>;
   onProgress?: (done: number, total: number) => void;
+  /**
+   * Results saved by an earlier attempt at the same file. A retry reuses them,
+   * so it neither pays for nor counts against the limit for those calls again.
+   */
+  cache?: VisionCache;
+  /**
+   * False when the file already worked before (a reprocess): a scanned page
+   * that cannot be read keeps its old text instead of failing a working file.
+   * Defaults to true.
+   */
+  scansRequired?: boolean;
+}
+
+/** Keys are stable for one file: a page number or a picture's position. */
+export interface VisionCache {
+  get(key: string): Promise<VisionResult | null>;
+  set(key: string, result: VisionResult): Promise<void>;
 }
 
 export interface VisualStats {
@@ -64,94 +86,6 @@ export const VISION_LIMIT_MESSAGES = {
     "Reading the scanned pages of this PDF took too long. Split it into smaller PDFs and upload them separately.",
 } as const;
 
-interface Job {
-  task: VisionTask;
-  image: () => Promise<{ data: Buffer; mimeType: string }>;
-}
-
-type Outcome = { ok: true; text: string } | { ok: false; error: unknown };
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-async function runJobs(
-  jobs: Job[],
-  options: VisionOptions,
-  signal: AbortSignal,
-): Promise<{ outcomes: Outcome[]; costUsd: number }> {
-  const outcomes: Outcome[] = new Array(jobs.length);
-  let next = 0;
-  let done = 0;
-  let costUsd = 0;
-
-  const worker = async () => {
-    while (next < jobs.length) {
-      const index = next++;
-      try {
-        signal.throwIfAborted();
-        const { data, mimeType } = await jobs[index]!.image();
-        const read = { apiKey: options.apiKey, image: data, mimeType, signal };
-        const result =
-          jobs[index]!.task === "scannedPage"
-            ? await readScannedPage(read)
-            : await readWithVision({ ...read, task: jobs[index]!.task });
-        costUsd += result.costUsd;
-        outcomes[index] = { ok: true, text: result.text };
-      } catch (error) {
-        outcomes[index] = { ok: false, error };
-      }
-      options.onProgress?.(++done, jobs.length);
-    }
-  };
-
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, worker),
-  );
-  return { outcomes, costUsd };
-}
-
-let ocrQueue: Promise<unknown> = Promise.resolve();
-
-/**
- * Each OCR call starts its own tesseract worker, so fallbacks run one at a
- * time: six at once during a provider outage would starve each other into
- * their timeouts.
- */
-function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
-  const run = ocrQueue.then(task, task);
-  ocrQueue = run.catch(() => {});
-  return run;
-}
-
-/**
- * Vision failures on a required scan (an outage, a truncated answer, a
- * refusal) fall back to local OCR, which gets the text but not figure
- * descriptions. Not tried after the deadline.
- */
-async function readScannedPage(params: {
-  apiKey: string;
-  image: Buffer;
-  mimeType: string;
-  signal: AbortSignal;
-}) {
-  try {
-    return await readWithVision({ ...params, task: "scannedPage" });
-  } catch (error) {
-    if (params.signal.aborted) throw error;
-    logWarn("Vision model could not read a scanned page; using OCR", {
-      error: errorMessage(error),
-    });
-    const text = await oneAtATime(() => {
-      params.signal.throwIfAborted();
-      return recognizeImageText(params.image, params.mimeType, {
-        timeoutMs: OCR_FALLBACK_TIMEOUT_MS,
-      });
-    });
-    return { text, costUsd: 0 };
-  }
-}
-
 function deadlineSignal(options: VisionOptions): AbortSignal {
   return AbortSignal.timeout(options.deadlineMs ?? VISION_DEADLINE_MS);
 }
@@ -178,12 +112,13 @@ async function classifyPages(
   pdf: PdfPages,
   pages: string[],
   signal: AbortSignal,
+  scansRequired: boolean,
 ): Promise<{ scanned: number[]; figures: number[] }> {
   const scanned: number[] = [];
   const figures: number[] = [];
   for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
     if (signal.aborted) {
-      if (!pages.slice(pageNumber - 1).every(hasText)) {
+      if (scansRequired && !pages.slice(pageNumber - 1).every(hasText)) {
         throw new VisionLimitError(VISION_LIMIT_MESSAGES.tooSlow);
       }
       break;
@@ -228,34 +163,26 @@ export async function readPdfVisuals(
 
   try {
     const signal = deadlineSignal(options);
-    const { scanned, figures: figurePages } = await classifyPages(
-      pdf,
-      pages,
-      signal,
-    );
-    if (scanned.length > MAX_VISION_CALLS_PER_FILE) {
+    const scansRequired = options.scansRequired ?? true;
+    const found = await classifyPages(pdf, pages, signal, scansRequired);
+    if (scansRequired && found.scanned.length > MAX_VISION_CALLS_PER_FILE) {
       throw new VisionLimitError(VISION_LIMIT_MESSAGES.tooManyScannedPages);
     }
-    const described = figurePages.slice(
+    const scanned = found.scanned.slice(0, MAX_VISION_CALLS_PER_FILE);
+    const described = found.figures.slice(
       0,
       MAX_VISION_CALLS_PER_FILE - scanned.length,
     );
     const pageNumbers = [...scanned, ...described];
+    let skipped =
+      found.scanned.length + found.figures.length - pageNumbers.length;
     if (pageNumbers.length === 0) {
-      return { pages, figures: [], stats: emptyStats() };
-    }
-    if (
-      options.reserveCalls &&
-      !(await options.reserveCalls(pageNumbers.length))
-    ) {
-      if (scanned.length > 0) {
-        throw new VisionLimitError(VISION_LIMIT_MESSAGES.dailyLimit);
-      }
-      return { pages, figures: [], stats: emptyStats(figurePages.length) };
+      return { pages, figures: [], stats: emptyStats(skipped) };
     }
 
-    const { outcomes, costUsd } = await runJobs(
+    const jobs = await withCachedResults(
       pageNumbers.map((pageNumber, index) => ({
+        key: `page-${pageNumber}`,
         task: index < scanned.length ? "scannedPage" : "pageFigures",
         image: async () => ({
           data: await pdf.renderJpeg(pageNumber),
@@ -263,14 +190,22 @@ export async function readPdfVisuals(
         }),
       })),
       options,
-      signal,
     );
+    const isFunded = await reserveUncached(jobs, options);
+    const hasRefusedScan = jobs
+      .slice(0, scanned.length)
+      .some((job) => job.refused);
+    if (!isFunded && scansRequired && hasRefusedScan) {
+      throw new VisionLimitError(VISION_LIMIT_MESSAGES.dailyLimit);
+    }
+
+    const { outcomes, costUsd } = await runJobs(jobs, options, signal);
 
     const scanOutcomes = outcomes.slice(0, scanned.length);
     const failedScans = scanOutcomes.flatMap((outcome) =>
       outcome.ok ? [] : [outcome.error],
     );
-    if (failedScans.length > 0) {
+    if (scansRequired && failedScans.length > 0) {
       // Out of time after real progress means the file is too big to finish.
       // Out of time with nothing read is more likely an outage: retryable.
       if (signal.aborted && scanOutcomes.some((outcome) => outcome.ok)) {
@@ -287,12 +222,11 @@ export async function readPdfVisuals(
 
     const filled = [...pages];
     const figures: Array<{ pageNumber: number; text: string }> = [];
-    let skipped = figurePages.length - described.length;
     pageNumbers.forEach((pageNumber, index) => {
       const outcome = outcomes[index]!;
       if (!outcome.ok) {
         skipped++;
-        logWarn("Picture description failed", {
+        logWarn("Could not read a page for the vision step", {
           pageNumber,
           error: errorMessage(outcome.error),
         });
@@ -308,7 +242,7 @@ export async function readPdfVisuals(
       figures,
       stats: {
         model: VISION_MODEL,
-        scannedPages: scanned.length,
+        scannedPages: scanOutcomes.filter((outcome) => outcome.ok).length,
         figures: figures.length,
         skipped,
         costUsd,
@@ -338,15 +272,18 @@ export async function readOfficeVisuals(
     return { figures: [], stats: emptyStats() };
   }
   if (images.length === 0) return { figures: [], stats: emptyStats() };
-  if (options.reserveCalls && !(await options.reserveCalls(images.length))) {
-    return { figures: [], stats: emptyStats(images.length) };
-  }
 
-  const { outcomes, costUsd } = await runJobs(
-    images.map((image) => ({
+  const jobs = await withCachedResults(
+    images.map((image, index) => ({
+      key: `image-${index + 1}`,
       task: "embeddedImage",
       image: async () => image,
     })),
+    options,
+  );
+  await reserveUncached(jobs, options);
+  const { outcomes, costUsd } = await runJobs(
+    jobs,
     options,
     deadlineSignal(options),
   );

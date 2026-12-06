@@ -56,6 +56,15 @@ export async function processFile(params: {
     const startTime = new Date().toISOString();
     logInfo("File processing started", { fileId });
 
+    // Read before the guard overwrites it: a file that already worked is being
+    // reprocessed, and its scanned pages must not turn it into a failed file.
+    const [previous] = await db
+      .select({ status: userFiles.processingStatus })
+      .from(userFiles)
+      .where(eq(userFiles.id, fileId))
+      .limit(1);
+    const wasCompleted = previous?.status === "completed";
+
     // Atomic status guard: only proceed if not already processing (per D-04, D-05)
     const guardResult = await db
       .update(userFiles)
@@ -129,7 +138,7 @@ export async function processFile(params: {
     const ragService = createRAGService();
     const { chunks: pagedChunks, visual } = await withTimeout(
       ragService.extractAndChunk(buffer, file.fileType, {
-        vision: visionOptions(fileId, file.userId),
+        vision: visionOptions(fileId, file.userId, { wasCompleted }),
       }),
       EXTRACTION_TIMEOUT_MS,
       `File extraction timed out after ${EXTRACTION_TIMEOUT_MS / 1000}s`,

@@ -155,6 +155,113 @@ describe("readPdfVisuals", () => {
     expect(readWithVision).not.toHaveBeenCalled();
   });
 
+  /** An in-memory stand-in for the Redis cache the web app passes in. */
+  function memoryCache() {
+    const saved = new Map<string, { text: string; costUsd: number }>();
+    return {
+      saved,
+      get: async (key: string) => saved.get(key) ?? null,
+      set: async (key: string, result: { text: string; costUsd: number }) => {
+        saved.set(key, result);
+      },
+    };
+  }
+
+  it("lets a retry reuse what the first attempt read, without paying or reserving again", async () => {
+    coverage = [1, 0.5];
+    const cache = memoryCache();
+    const first = await readPdfVisuals(pdf, ["", TEXT], { apiKey: "k", cache });
+    readWithVision.mockClear();
+    const reserveCalls = jest.fn(async (_count: number) => true);
+
+    const retry = await readPdfVisuals(pdf, ["", TEXT], {
+      apiKey: "k",
+      cache,
+      reserveCalls,
+    });
+
+    expect(retry.pages).toEqual(first.pages);
+    expect(retry.figures).toEqual(first.figures);
+    expect(readWithVision).not.toHaveBeenCalled();
+    expect(reserveCalls).not.toHaveBeenCalled();
+  });
+
+  it("reserves only the pages an earlier attempt did not read", async () => {
+    coverage = [1, 1];
+    const cache = memoryCache();
+    cache.saved.set("page-1", { text: "saved page 1", costUsd: 0.002 });
+    const reserveCalls = jest.fn(async (_count: number) => true);
+
+    const result = await readPdfVisuals(pdf, ["", ""], {
+      apiKey: "k",
+      cache,
+      reserveCalls,
+    });
+
+    expect(reserveCalls).toHaveBeenCalledWith(1);
+    expect(result.pages).toEqual(["saved page 1", "transcribed page 2"]);
+    expect(cache.saved.get("page-2")?.text).toBe("transcribed page 2");
+  });
+
+  it("processes normally when the cache is down", async () => {
+    coverage = [1];
+    const cache = {
+      get: async () => {
+        throw new Error("redis down");
+      },
+      set: async () => {
+        throw new Error("redis down");
+      },
+    };
+
+    const result = await readPdfVisuals(pdf, [""], { apiKey: "k", cache });
+
+    expect(result.pages).toEqual(["transcribed page 1"]);
+  });
+
+  describe("when the file worked before (a reprocess)", () => {
+    const reprocess = { apiKey: "k", scansRequired: false };
+
+    it("keeps the old text of scans the budget will not pay for", async () => {
+      coverage = [1, 0.5];
+
+      const result = await readPdfVisuals(pdf, ["", TEXT], {
+        ...reprocess,
+        reserveCalls: async () => false,
+      });
+
+      expect(result.pages).toEqual(["", TEXT]);
+      expect(result.stats).toMatchObject({ scannedPages: 0, skipped: 2 });
+    });
+
+    it("keeps the old text of a scan nothing could read", async () => {
+      coverage = [1, 1];
+      readWithVision.mockImplementation(async (args) => {
+        if (page(args) === 2) throw new Error("model down");
+        return { text: "page one", costUsd: 0 };
+      });
+      recognizeImageText.mockRejectedValue(new Error("ocr down"));
+
+      const result = await readPdfVisuals(pdf, ["", ""], reprocess);
+
+      expect(result.pages).toEqual(["page one", ""]);
+      expect(result.stats).toMatchObject({ scannedPages: 1, skipped: 1 });
+    });
+
+    it("reads up to the cap of a long scan instead of failing it", async () => {
+      coverage = new Array(MAX_VISION_CALLS_PER_FILE + 5).fill(1);
+      const pages = coverage.map(() => "");
+
+      const result = await readPdfVisuals(pdf, pages, reprocess);
+
+      expect(readWithVision).toHaveBeenCalledTimes(MAX_VISION_CALLS_PER_FILE);
+      expect(result.stats).toMatchObject({
+        scannedPages: MAX_VISION_CALLS_PER_FILE,
+        skipped: 5,
+      });
+    });
+  });
+
   it("skips a figure the model fails on", async () => {
     coverage = [0.5, 0.5];
     readWithVision.mockImplementation(async (args) => {
@@ -295,6 +402,27 @@ describe("readOfficeVisuals", () => {
     ]);
     expect(result.stats).toMatchObject({ figures: 1, skipped: 1 });
     expect(readWithVision.mock.calls[0]![0].task).toBe("embeddedImage");
+  });
+
+  it("lets a retry reuse saved descriptions, keyed by each picture's position", async () => {
+    extractOfficeImages.mockReturnValue([image("slide 1"), image("slide 1")]);
+    readWithVision.mockResolvedValue({ text: "Figure: new", costUsd: 0.001 });
+    const saved = new Map([["image-1", { text: "Figure: saved", costUsd: 0 }]]);
+    const cache = {
+      get: async (key: string) => saved.get(key) ?? null,
+      set: async () => {},
+    };
+
+    const result = await readOfficeVisuals(Buffer.from("zip"), DOCX, {
+      apiKey: "k",
+      cache,
+    });
+
+    expect(result.figures.map((figure) => figure.text)).toEqual([
+      "Figure: saved",
+      "Figure: new",
+    ]);
+    expect(readWithVision).toHaveBeenCalledTimes(1);
   });
 
   it("never fails the file", async () => {
