@@ -284,6 +284,20 @@ describe("sweepStaleFiles", () => {
     ]);
   });
 
+  it("puts a dead reprocess back on its previous chunks instead of failing it", async () => {
+    const { db, updates } = fakeDb([
+      [upload({ metadata: { reprocessing: true } }), upload({ id: "f2" })],
+    ]);
+    await sweepStaleFiles({ db, userId: freshUser(), now: NOW });
+
+    expect(updates).toHaveLength(2);
+    expect(updates[0]!.processingStatus).toBe("completed");
+    expect(updates[1]).toEqual({
+      processingStatus: "failed",
+      metadata: { error: STALE_PROCESSING_ERROR },
+    });
+  });
+
   it("fails a stuck pending file with the pending message", async () => {
     const { db, updates } = fakeDb([
       [
