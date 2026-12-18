@@ -262,6 +262,9 @@ export const userFiles = pgTable(
         previous?: Record<string, unknown>;
         // Why the last reprocess failed; the file kept its previous chunks.
         reprocessError?: string;
+        // Failed reprocess attempts toward `version`, the last one `at` (ISO
+        // time). The lazy reprocess retries after a back-off, up to a cap.
+        reprocessFailure?: { version: number; attempts: number; at: string };
       }>()
       .default({}),
     createdAt: timestamp("created_at").defaultNow().notNull(),

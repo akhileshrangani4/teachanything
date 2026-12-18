@@ -235,6 +235,7 @@ export async function processFile(params: {
           db,
           [fileId],
           sanitizeProcessingError(error),
+          { isFinal: error instanceof VisionLimitError },
         );
       } catch (restoreError) {
         logError(restoreError, "Failed to restore file after reprocess", {

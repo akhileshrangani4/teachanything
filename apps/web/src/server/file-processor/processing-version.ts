@@ -17,24 +17,45 @@ import { isReprocessing } from "@/server/searchable-files";
  */
 export const CURRENT_PROCESSING_VERSION = 3;
 
+/** Reprocess attempts per processing version before a file is left as it is. */
+export const MAX_REPROCESS_ATTEMPTS = 3;
+/**
+ * Wait between attempts. Longer than the 24 h vision cache, so it does not
+ * help: the cap above is what bounds the spend.
+ */
+export const REPROCESS_RETRY_AFTER = "1 day";
+
 /**
  * A reprocess of a file that already worked did not finish: put it back as it
  * was. Its chunks are untouched (the swap is one transaction that never
- * committed). The version is set to current so the lazy reprocess does not
- * keep re-queuing a file that fails the same way; the reason is kept.
+ * committed), and so is its old processing version, so the lazy reprocess
+ * tries again after `REPROCESS_RETRY_AFTER`, up to `MAX_REPROCESS_ATTEMPTS`
+ * times for this version. `isFinal` (a file too big to read, which will fail
+ * the same way again) uses up the attempts at once. The reason is kept.
  */
 export async function restoreAfterFailedReprocess(
   db: typeof DbType,
   fileIds: string[],
   reason: string,
+  { isFinal = false }: { isFinal?: boolean } = {},
 ): Promise<void> {
   if (fileIds.length === 0) return;
+  const previous = sql`coalesce(${userFiles.metadata} -> 'previous', '{}'::jsonb)`;
+  const earlier = sql`${previous} -> 'reprocessFailure'`;
+  const attempts = isFinal
+    ? sql`${MAX_REPROCESS_ATTEMPTS}::int`
+    : sql`CASE WHEN (${earlier} ->> 'version')::int = ${CURRENT_PROCESSING_VERSION}::int
+        THEN coalesce((${earlier} ->> 'attempts')::int, 0) + 1 ELSE 1 END`;
   await db
     .update(userFiles)
     .set({
       processingStatus: "completed",
-      metadata: sql`coalesce(${userFiles.metadata} -> 'previous', '{}'::jsonb)
-        || jsonb_build_object('processingVersion', ${CURRENT_PROCESSING_VERSION}::int, 'reprocessError', ${reason}::text)`,
+      metadata: sql`${previous} || jsonb_build_object(
+        'reprocessError', ${reason}::text,
+        'reprocessFailure', jsonb_build_object(
+          'version', ${CURRENT_PROCESSING_VERSION}::int,
+          'attempts', ${attempts},
+          'at', now()))`,
     })
     .where(
       and(
