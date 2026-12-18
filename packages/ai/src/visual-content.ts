@@ -1,7 +1,7 @@
 import { logWarn } from "@teachanything/logger";
 import { VISION_MODEL } from "./models";
 import { extractOfficeImages } from "./office-images";
-import { openPdfPages, type PdfPages } from "./pdf-pages";
+import { openPdfPages, type PageCoverage, type PdfPages } from "./pdf-pages";
 import type { VisionResult } from "./vision";
 import {
   errorMessage,
@@ -27,6 +27,16 @@ export const MAX_VISION_CALLS_PER_FILE = 60;
 export const VISION_DEADLINE_MS = 120_000;
 /** A page with fewer non-space characters than this has no real text layer. */
 const MIN_PAGE_TEXT_CHARS = 25;
+/**
+ * A picture covering this much of a page is the page itself: a scan, or a
+ * slide's full-page background.
+ */
+const FULL_PAGE_PICTURE_SHARE = 0.8;
+/**
+ * Under a full-page picture, a text layer shorter than this is a stamp (a
+ * library or copyright notice), not the page's text: the page is still a scan.
+ */
+const MAX_STAMP_TEXT_CHARS = 200;
 /** A text page needs pictures over at least this share of it to be worth describing. */
 const MIN_FIGURE_COVERAGE = 0.1;
 
@@ -95,8 +105,34 @@ function emptyStats(skipped = 0): VisualStats {
   };
 }
 
+function textLength(page: string): number {
+  return page.replace(/\s/g, "").length;
+}
+
 function hasText(page: string): boolean {
-  return page.replace(/\s/g, "").length >= MIN_PAGE_TEXT_CHARS;
+  return textLength(page) >= MIN_PAGE_TEXT_CHARS;
+}
+
+/**
+ * What a page needs from the vision model. A searchable scan (an OCR text
+ * layer over the picture) and a slide on a full-page background already have
+ * their text, and the background is not a figure: only pictures on top of it
+ * are worth describing.
+ */
+export function pageTask(
+  text: string,
+  coverage: PageCoverage,
+): "scannedPage" | "pageFigures" | null {
+  const length = textLength(text);
+  const isFullPage = coverage.largest >= FULL_PAGE_PICTURE_SHARE;
+  if (length < MIN_PAGE_TEXT_CHARS) {
+    return coverage.total > 0 ? "scannedPage" : null;
+  }
+  if (isFullPage && length < MAX_STAMP_TEXT_CHARS) return "scannedPage";
+  const figures = isFullPage
+    ? coverage.total - coverage.largest
+    : coverage.total;
+  return figures >= MIN_FIGURE_COVERAGE ? "pageFigures" : null;
 }
 
 /**
@@ -118,11 +154,9 @@ async function classifyPages(
       break;
     }
     const coverage = await pdf.pictureCoverage(pageNumber);
-    if (!hasText(pages[pageNumber - 1] ?? "")) {
-      if (coverage > 0) scanned.push(pageNumber);
-    } else if (coverage >= MIN_FIGURE_COVERAGE) {
-      figures.push(pageNumber);
-    }
+    const task = pageTask(pages[pageNumber - 1] ?? "", coverage);
+    if (task === "scannedPage") scanned.push(pageNumber);
+    else if (task === "pageFigures") figures.push(pageNumber);
   }
   return { scanned, figures };
 }

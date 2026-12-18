@@ -49,12 +49,15 @@ describe("openPdfPages", () => {
       }
     };
 
-    expect(await coverage("text.pdf")).toEqual([0, 0, 0]);
-    expect((await coverage("scan.pdf"))[0]).toBeCloseTo(1, 2);
-    expect(await coverage("bitonal-scan.pdf")).toEqual([1]);
+    const none = { total: 0, largest: 0 };
+    expect(await coverage("text.pdf")).toEqual([none, none, none]);
+    expect((await coverage("scan.pdf"))[0]!.largest).toBeCloseTo(1, 2);
+    expect(await coverage("bitonal-scan.pdf")).toEqual([
+      { total: 1, largest: 1 },
+    ]);
     const [figure] = await coverage("figure.pdf");
-    expect(figure).toBeGreaterThan(0.1);
-    expect(figure).toBeLessThan(1);
+    expect(figure!.total).toBeGreaterThan(0.1);
+    expect(figure!.total).toBeLessThan(1);
   });
 
   it("renders a page to a JPEG no larger than the size cap", async () => {
@@ -90,8 +93,14 @@ describe("pictureCoverage", () => {
     paintImageXObject: 6,
     paintInlineImageXObject: 7,
     paintImageMaskXObject: 8,
+    paintImageXObjectRepeat: 9,
+    paintImageMaskXObjectRepeat: 10,
+    paintInlineImageXObjectGroup: 11,
+    paintImageMaskXObjectGroup: 12,
   };
   const page = 100 * 100;
+  const total = (fn: number[], args: unknown[]) =>
+    pictureCoverage(fn, args, page, ops).total;
 
   it("is the image's area under the current transform", () => {
     // q 50 0 0 50 0 0 cm /Im Do Q: a 50 x 50 picture on a 100 x 100 page.
@@ -102,7 +111,7 @@ describe("pictureCoverage", () => {
         page,
         ops,
       ),
-    ).toBeCloseTo(0.25);
+    ).toEqual({ total: 0.25, largest: 0.25 });
   });
 
   it("restores the transform after Q and form XObjects", () => {
@@ -116,32 +125,53 @@ describe("pictureCoverage", () => {
       null,
       null, // painted at identity: one point, ignored as decoration
     ];
-    expect(pictureCoverage(fn, args, page, ops)).toBeCloseTo(0.2);
+    expect(total(fn, args)).toBeCloseTo(0.2);
   });
 
   it("counts a full-page image mask, which is how bitonal scans are painted", () => {
     expect(
-      pictureCoverage(
-        [1, 3, 8, 2],
-        [null, [100, 0, 0, 100, 0, 0], null, null],
-        page,
-        ops,
-      ),
+      total([1, 3, 8, 2], [null, [100, 0, 0, 100, 0, 0], null, null]),
     ).toBe(1);
   });
 
-  it("ignores pictures too small to be figures, and caps at 1", () => {
-    // 10 x 10 is 1% of the page.
+  it("ignores glyph-sized pictures, and caps the total at 1", () => {
+    // 5 x 5 is 0.25% of the page.
+    expect(total([3, 6], [[5, 0, 0, 5, 0, 0], null])).toBe(0);
+    expect(total([3, 6, 6], [[100, 0, 0, 100, 0, 0], null, null])).toBe(1);
+  });
+
+  it("adds up a scan stored as 60 thin strips", () => {
+    // Each strip is the page's width and 1/60 of its height: 1.7% of the page.
+    const fn = [3, ...new Array(60).fill(6)];
+    const args = [[100, 0, 0, 100 / 60, 0, 0], ...new Array(60).fill(null)];
+
+    const coverage = pictureCoverage(fn, args, page, ops);
+
+    expect(coverage.total).toBeCloseTo(1);
+    expect(coverage.largest).toBeCloseTo(1 / 60);
+  });
+
+  it("counts every copy of a repeated image", () => {
+    // Four 25 x 25 tiles: each 6.25%, a quarter of the page together.
+    const positions = [0, 0, 25, 0, 50, 0, 75, 0];
+    expect(total([9], [["img", 25, 25, positions]])).toBeCloseTo(0.25);
+    expect(total([10], [[{}, 25, 0, 0, 25, positions]])).toBeCloseTo(0.25);
+  });
+
+  it("counts each image of a group under the current transform", () => {
+    const tile = { transform: [10, 0, 0, 10, 0, 0] };
+    // Scaled by 2 first: each tile is 20 x 20, 4% of the page.
     expect(
-      pictureCoverage([3, 6], [[10, 0, 0, 10, 0, 0], null], page, ops),
-    ).toBe(0);
-    expect(
-      pictureCoverage(
-        [3, 6, 6],
-        [[100, 0, 0, 100, 0, 0], null, null],
-        page,
-        ops,
+      total(
+        [3, 11],
+        [
+          [2, 0, 0, 2, 0, 0],
+          [{}, [tile, tile, tile]],
+        ],
       ),
-    ).toBe(1);
+    ).toBeCloseTo(0.12);
+    expect(total([3, 12], [[2, 0, 0, 2, 0, 0], [[tile, tile]]])).toBeCloseTo(
+      0.08,
+    );
   });
 });

@@ -14,7 +14,8 @@ const recognizeImageText = jest.fn<(image: Buffer) => Promise<string>>();
 const extractOfficeImages =
   jest.fn<() => Array<{ data: Buffer; mimeType: string; location: string }>>();
 
-let coverage: number[] = [];
+/** Per page: a number is one picture that big; an object is the full coverage. */
+let coverage: Array<number | { total: number; largest: number }> = [];
 let openError: Error | null = null;
 const destroy = jest.fn(async () => {});
 
@@ -26,7 +27,10 @@ jest.unstable_mockModule("../pdf-pages", () => ({
     if (openError) throw openError;
     return {
       numPages: coverage.length,
-      pictureCoverage: async (n: number) => coverage[n - 1]!,
+      pictureCoverage: async (n: number) => {
+        const c = coverage[n - 1]!;
+        return typeof c === "number" ? { total: c, largest: c } : c;
+      },
       // The "image" of page n is the page number, so mocks can tell pages apart.
       renderJpeg: async (n: number) => Buffer.from(String(n)),
       destroy,
@@ -35,6 +39,7 @@ jest.unstable_mockModule("../pdf-pages", () => ({
 }));
 
 const {
+  pageTask,
   readPdfVisuals,
   readOfficeVisuals,
   VisionLimitError,
@@ -56,6 +61,29 @@ function modelAnswers() {
     costUsd: 0.002,
   }));
 }
+
+describe("pageTask", () => {
+  const STAMP = "Copyright 1987, reproduced by the University Library.";
+  const picture = (total: number, largest = total) => ({ total, largest });
+
+  it.each([
+    ["a blank page", "", picture(0), null],
+    ["a page that is only a picture", "", picture(1), "scannedPage"],
+    ["a scan with a stamped notice on it", STAMP, picture(1), "scannedPage"],
+    ["a scan in strips", "", picture(1, 0.02), "scannedPage"],
+    ["a text page with a figure", TEXT.repeat(5), picture(0.3), "pageFigures"],
+    ["a text page with a logo", TEXT.repeat(5), picture(0.03), null],
+    ["a searchable scan", TEXT.repeat(5), picture(1), null],
+    [
+      "a slide with a chart on a full-page background",
+      TEXT.repeat(5),
+      picture(1, 0.85),
+      "pageFigures",
+    ],
+  ] as const)("%s: %s", (_name, text, coverage, task) => {
+    expect(pageTask(text, coverage)).toBe(task);
+  });
+});
 
 describe("readPdfVisuals", () => {
   beforeEach(() => {

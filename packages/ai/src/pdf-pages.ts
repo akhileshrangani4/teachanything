@@ -18,10 +18,11 @@ const RENDER_DPI = 150;
 const MAX_RENDER_SIDE_PX = 1600;
 const JPEG_QUALITY = 80;
 /**
- * A single picture smaller than this share of the page is treated as
- * decoration (logos, icons, bullets) and does not count toward coverage.
+ * A picture smaller than this share of the page (a bullet, an icon, a glyph
+ * drawn as an image mask) does not count toward coverage. Small enough that a
+ * scan stored as thin strips or tiles still adds up.
  */
-const MIN_PICTURE_SHARE = 0.02;
+const MIN_PICTURE_SHARE = 0.005;
 
 type Matrix = [number, number, number, number, number, number];
 const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
@@ -47,15 +48,68 @@ export interface PictureOps {
   paintImageXObject: number;
   paintInlineImageXObject: number;
   paintImageMaskXObject: number;
+  paintImageXObjectRepeat: number;
+  paintImageMaskXObjectRepeat: number;
+  paintInlineImageXObjectGroup: number;
+  paintImageMaskXObjectGroup: number;
+}
+
+/** How much of a page pictures cover, as shares of the page from 0 to 1. */
+export interface PageCoverage {
+  /** All pictures together, capped at 1. */
+  total: number;
+  /** The biggest single picture: near 1 for a scan or a full-page background. */
+  largest: number;
+}
+
+/** Area of the unit square under `m`, which is where an image is painted. */
+function area(m: Matrix): number {
+  return Math.abs(m[0] * m[3] - m[1] * m[2]);
 }
 
 /**
- * Share of the page (0 to 1) covered by pictures, from a page's operator list.
+ * The transforms, relative to the current one, at which one operator paints
+ * its image(s). Repeat operators paint one image at many positions (pdf.js
+ * merges repeated images into one); group operators paint many small images.
+ */
+function paintedAt(fn: number, args: unknown[], ops: PictureOps): Matrix[] {
+  switch (fn) {
+    case ops.paintImageXObject:
+    case ops.paintInlineImageXObject:
+    case ops.paintImageMaskXObject:
+      return [IDENTITY];
+    case ops.paintImageXObjectRepeat:
+    case ops.paintImageMaskXObjectRepeat: {
+      const [scaleX, skewX, skewY, scaleY, positions] =
+        fn === ops.paintImageXObjectRepeat
+          ? [args[1], 0, 0, args[2], args[3]]
+          : args.slice(1, 6);
+      const at = positions as number[];
+      return Array.from({ length: at.length / 2 }, (_, i) => [
+        scaleX as number,
+        skewX as number,
+        skewY as number,
+        scaleY as number,
+        at[2 * i]!,
+        at[2 * i + 1]!,
+      ]);
+    }
+    case ops.paintInlineImageXObjectGroup:
+      return (args[1] as Array<{ transform: Matrix }>).map((e) => e.transform);
+    case ops.paintImageMaskXObjectGroup:
+      return (args[0] as Array<{ transform: Matrix }>).map((e) => e.transform);
+    default:
+      return [];
+  }
+}
+
+/**
+ * How much of a page pictures cover, from its operator list.
  *
  * An image is painted into the unit square of the current transformation
  * matrix, so its area on the page is |det(CTM)|. Tracks the CTM through
  * save/restore, `cm` transforms and form XObjects. Overlapping pictures are
- * double-counted; the result is capped at 1. Image masks count: a bitonal
+ * double-counted; the total is capped at 1. Image masks count: a bitonal
  * (CCITT or JBIG2) scan is painted as one, and glyph-sized masks fall under
  * `MIN_PICTURE_SHARE` anyway.
  */
@@ -64,11 +118,12 @@ export function pictureCoverage(
   argsArray: unknown[],
   pageArea: number,
   ops: PictureOps,
-): number {
-  if (pageArea <= 0) return 0;
+): PageCoverage {
+  if (pageArea <= 0) return { total: 0, largest: 0 };
   let ctm: Matrix = IDENTITY;
   const stack: Matrix[] = [];
-  let covered = 0;
+  let total = 0;
+  let largest = 0;
 
   fnArray.forEach((fn, index) => {
     const args = argsArray[index] as unknown[] | null;
@@ -89,17 +144,17 @@ export function pictureCoverage(
         if (matrix) ctm = multiply(ctm, matrix);
         break;
       }
-      case ops.paintImageXObject:
-      case ops.paintInlineImageXObject:
-      case ops.paintImageMaskXObject: {
-        const share = Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]) / pageArea;
-        if (share >= MIN_PICTURE_SHARE) covered += share;
-        break;
-      }
+      default:
+        for (const at of paintedAt(fn, args ?? [], ops)) {
+          const share = area(multiply(ctm, at)) / pageArea;
+          if (share < MIN_PICTURE_SHARE) continue;
+          total += share;
+          largest = Math.max(largest, share);
+        }
     }
   });
 
-  return Math.min(1, covered);
+  return { total: Math.min(1, total), largest: Math.min(1, largest) };
 }
 
 /**
@@ -139,7 +194,7 @@ interface NodeCanvasDoc {
 
 export interface PdfPages {
   numPages: number;
-  pictureCoverage(pageNumber: number): Promise<number>;
+  pictureCoverage(pageNumber: number): Promise<PageCoverage>;
   renderJpeg(pageNumber: number): Promise<Buffer>;
   destroy(): Promise<void>;
 }
