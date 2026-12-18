@@ -23,8 +23,8 @@
     "test:cov": "NODE_OPTIONS=--experimental-vm-modules jest --coverage"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.116.0",
-    "drizzle-orm": "^0.45.2",
+    "@supabase/supabase-js": "^2.120.0",
+    "drizzle-orm": "^0.45.4",
     "postgres": "^3.4.9"
   },
   "devDependencies": {
@@ -32,10 +32,10 @@
     "@types/node": "^25.5.0",
     "bcryptjs": "^3.0.3",
     "dotenv": "^16.4.7",
-    "drizzle-kit": "^0.31.10",
-    "mammoth": "^1.12.3",
+    "drizzle-kit": "^0.31.11",
+    "mammoth": "^1.13.1",
     "pdf-parse": "^1.1.1",
-    "tsx": "^4.23.13",
+    "tsx": "^4.23.16",
     "typescript": "^5.9.3"
   }
 }
