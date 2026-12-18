@@ -42,10 +42,16 @@ export async function restoreAfterFailedReprocess(
   if (fileIds.length === 0) return;
   const previous = sql`coalesce(${userFiles.metadata} -> 'previous', '{}'::jsonb)`;
   const earlier = sql`${previous} -> 'reprocessFailure'`;
+  // QStash retries one job several times within minutes; those count as one
+  // attempt, or one outage would use them all up. Only a failure after the
+  // back-off (a new attempt by the lazy reprocess) counts again.
   const attempts = isFinal
     ? sql`${MAX_REPROCESS_ATTEMPTS}::int`
-    : sql`CASE WHEN (${earlier} ->> 'version')::int = ${CURRENT_PROCESSING_VERSION}::int
-        THEN coalesce((${earlier} ->> 'attempts')::int, 0) + 1 ELSE 1 END`;
+    : sql`CASE
+        WHEN (${earlier} ->> 'version')::int IS DISTINCT FROM ${CURRENT_PROCESSING_VERSION}::int THEN 1
+        WHEN (${earlier} ->> 'at')::timestamptz > now() - ${REPROCESS_RETRY_AFTER}::interval
+          THEN greatest(coalesce((${earlier} ->> 'attempts')::int, 1), 1)
+        ELSE coalesce((${earlier} ->> 'attempts')::int, 0) + 1 END`;
   await db
     .update(userFiles)
     .set({

@@ -34,6 +34,7 @@ describe("storedFileErrorMessage", () => {
   // The vision step's limits reach the owner as these fixed sentences.
   it.each([
     [VISION_LIMIT_MESSAGES.tooManyScannedPages, "scanTooManyPages"],
+    [VISION_LIMIT_MESSAGES.dailyLimit, "scanDailyLimit"],
     [VISION_LIMIT_MESSAGES.tooSlow, "scanTooSlow"],
   ] as const)("translates the vision limit %s", (raw, key) => {
     const stored = sanitizeProcessingError(new VisionLimitError(raw));

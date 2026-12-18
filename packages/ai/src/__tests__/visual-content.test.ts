@@ -40,6 +40,7 @@ jest.unstable_mockModule("../pdf-pages", () => ({
 
 const {
   pageTask,
+  MAX_OCR_FALLBACK_PAGES,
   readPdfVisuals,
   readOfficeVisuals,
   VisionLimitError,
@@ -69,7 +70,20 @@ describe("pageTask", () => {
   it.each([
     ["a blank page", "", picture(0), null],
     ["a page that is only a picture", "", picture(1), "scannedPage"],
-    ["a scan with a stamped notice on it", STAMP, picture(1), "scannedPage"],
+    ["a blank page with a small logo", "", picture(0.01), null],
+    ["a scan with a stamped notice on it", STAMP, picture(1), "maybeScanned"],
+    [
+      "a slide of a few words on a background (read like a scan)",
+      "Week 3: Kinship",
+      picture(1),
+      "scannedPage",
+    ],
+    [
+      "a slide with a short title on a background",
+      "Week 3: Kinship, Marriage and the Family",
+      picture(1),
+      "maybeScanned",
+    ],
     ["a scan in strips", "", picture(1, 0.02), "scannedPage"],
     ["a text page with a figure", TEXT.repeat(5), picture(0.3), "pageFigures"],
     ["a text page with a logo", TEXT.repeat(5), picture(0.03), null],
@@ -188,6 +202,22 @@ describe("readPdfVisuals", () => {
     expect(readWithVision).not.toHaveBeenCalled();
   });
 
+  it("waits for tomorrow's budget when OCR could not read all the refused scans in time", async () => {
+    coverage = new Array(MAX_OCR_FALLBACK_PAGES + 1).fill(1);
+
+    await expect(
+      readPdfVisuals(
+        pdf,
+        coverage.map(() => ""),
+        {
+          apiKey: "k",
+          reserveCalls: async () => false,
+        },
+      ),
+    ).rejects.toThrow(new VisionLimitError(VISION_LIMIT_MESSAGES.dailyLimit));
+    expect(recognizeImageText).not.toHaveBeenCalled();
+  });
+
   it("fails rather than drop a scan's text when the budget is spent and OCR fails", async () => {
     coverage = [1];
     recognizeImageText.mockRejectedValue(new Error("ocr down"));
@@ -275,6 +305,106 @@ describe("readPdfVisuals", () => {
     const result = await readPdfVisuals(pdf, [""], { apiKey: "k", cache });
 
     expect(result.pages).toEqual(["transcribed page 1"]);
+  });
+
+  describe("a page that may be a scan (a full-page picture, short text)", () => {
+    const STAMP = "Copyright 1987, reproduced by the University Library.";
+
+    it("is transcribed when the budget allows", async () => {
+      coverage = [1];
+
+      const result = await readPdfVisuals(pdf, [STAMP], { apiKey: "k" });
+
+      expect(result.pages).toEqual(["transcribed page 1"]);
+      expect(readWithVision.mock.calls[0]![0].task).toBe("scannedPage");
+    });
+
+    it("keeps its text layer when the budget refuses, without OCR", async () => {
+      coverage = [1];
+
+      const result = await readPdfVisuals(pdf, [STAMP], {
+        apiKey: "k",
+        reserveCalls: async () => false,
+      });
+
+      expect(result.pages).toEqual([STAMP]);
+      expect(recognizeImageText).not.toHaveBeenCalled();
+    });
+
+    it("keeps its text layer when the model fails, without failing the file", async () => {
+      coverage = [1];
+      readWithVision.mockRejectedValue(new Error("model down"));
+      recognizeImageText.mockRejectedValue(new Error("ocr down"));
+
+      const result = await readPdfVisuals(pdf, [STAMP], { apiKey: "k" });
+
+      expect(result.pages).toEqual([STAMP]);
+      expect(result.stats.skipped).toBe(1);
+    });
+
+    it("never fails a long deck for being over the cap", async () => {
+      coverage = new Array(MAX_VISION_CALLS_PER_FILE + 5).fill(1);
+
+      const result = await readPdfVisuals(
+        pdf,
+        coverage.map(() => STAMP),
+        { apiKey: "k" },
+      );
+
+      expect(readWithVision).toHaveBeenCalledTimes(MAX_VISION_CALLS_PER_FILE);
+      expect(result.stats.skipped).toBe(5);
+    });
+  });
+
+  describe("reprocessing a file whose earlier run transcribed no scans", () => {
+    const lenient = { apiKey: "k", scansRequired: false };
+
+    it("keeps the text layer of a scan nothing could read", async () => {
+      coverage = [1, 1];
+      readWithVision.mockImplementation(async (args) => {
+        if (page(args) === 2) throw new Error("model down");
+        return { text: "page one", costUsd: 0 };
+      });
+      recognizeImageText.mockRejectedValue(new Error("ocr down"));
+
+      const result = await readPdfVisuals(pdf, ["", ""], lenient);
+
+      expect(result.pages).toEqual(["page one", ""]);
+      expect(result.stats).toMatchObject({ scannedPages: 1, skipped: 1 });
+    });
+
+    it("reads up to the cap of a long scan instead of failing it", async () => {
+      coverage = new Array(MAX_VISION_CALLS_PER_FILE + 5).fill(1);
+
+      const result = await readPdfVisuals(
+        pdf,
+        coverage.map(() => ""),
+        lenient,
+      );
+
+      expect(readWithVision).toHaveBeenCalledTimes(MAX_VISION_CALLS_PER_FILE);
+      expect(result.stats).toMatchObject({
+        scannedPages: MAX_VISION_CALLS_PER_FILE,
+        skipped: 5,
+      });
+    });
+
+    it("reads what OCR can of refused scans, and keeps the rest as they were", async () => {
+      coverage = new Array(MAX_OCR_FALLBACK_PAGES + 2).fill(1);
+      recognizeImageText.mockResolvedValue("ocr text");
+
+      const result = await readPdfVisuals(
+        pdf,
+        coverage.map(() => ""),
+        { ...lenient, reserveCalls: async () => false },
+      );
+
+      expect(recognizeImageText).toHaveBeenCalledTimes(MAX_OCR_FALLBACK_PAGES);
+      expect(result.stats).toMatchObject({
+        scannedPages: MAX_OCR_FALLBACK_PAGES,
+        skipped: 2,
+      });
+    });
   });
 
   it("skips a figure the model fails on", async () => {

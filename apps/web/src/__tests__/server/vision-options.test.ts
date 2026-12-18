@@ -24,6 +24,8 @@ jest.unstable_mockModule("@/server/file-processor/file-status", () => ({
 const { visionOptions } =
   await import("@/server/file-processor/vision-options");
 
+const required = { scansRequired: true };
+
 describe("visionOptions", () => {
   beforeEach(() => {
     reserveVisionCalls.mockReset();
@@ -32,7 +34,7 @@ describe("visionOptions", () => {
 
   it("charges every call to the file's owner, in one request", async () => {
     reserveVisionCalls.mockResolvedValue(true);
-    const options = visionOptions("file-1", "user-1");
+    const options = visionOptions("file-1", "user-1", required);
 
     await expect(options.reserveCalls!(12)).resolves.toBe(true);
     expect(reserveVisionCalls).toHaveBeenCalledWith(redis, "user-1", 12);
@@ -42,11 +44,13 @@ describe("visionOptions", () => {
   it("says no once the owner's daily limit is spent", async () => {
     reserveVisionCalls.mockResolvedValue(false);
 
-    await expect(visionOptions("f", "u").reserveCalls!(1)).resolves.toBe(false);
+    await expect(
+      visionOptions("f", "u", required).reserveCalls!(1),
+    ).resolves.toBe(false);
   });
 
   it("saves each result per file for a day, so a QStash retry can reuse it", async () => {
-    const { cache } = visionOptions("file-1", "u");
+    const { cache } = visionOptions("file-1", "u", required);
     const result = { text: "page", costUsd: 0.002 };
     redisGet.mockResolvedValue(result);
 
@@ -63,8 +67,15 @@ describe("visionOptions", () => {
     expect(redisGet).toHaveBeenCalledWith("vision-result:file-1:page-3");
   });
 
+  it("passes on whether scans are required", () => {
+    expect(visionOptions("f", "u", required).scansRequired).toBe(true);
+    expect(
+      visionOptions("f", "u", { scansRequired: false }).scansRequired,
+    ).toBe(false);
+  });
+
   it("moves the extracting bar from 10% to 30%, once per step", () => {
-    const { onProgress } = visionOptions("file-1", "u");
+    const { onProgress } = visionOptions("file-1", "u", required);
 
     for (let done = 1; done <= 40; done++) onProgress!(done, 40);
 

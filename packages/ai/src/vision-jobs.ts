@@ -19,9 +19,11 @@ export interface Job {
   cached?: VisionResult | null;
   /**
    * The spending limit said no, or could not be asked: the model is not
-   * called. A scanned page is still read with OCR; a picture is skipped.
+   * called, and the job fails unless `ocrIfRefused` reads it with OCR.
    */
   refused?: boolean;
+  /** A refused scan to read with local OCR, at no cost. */
+  ocrIfRefused?: boolean;
 }
 
 type Outcome = { ok: true; text: string } | { ok: false; error: unknown };
@@ -68,9 +70,7 @@ async function callJob(
 ): Promise<VisionResult> {
   signal.throwIfAborted();
   if (job.refused) {
-    if (job.task !== "scannedPage") {
-      throw new Error("Over the daily vision limit");
-    }
+    if (!job.ocrIfRefused) throw new Error("Over the daily vision limit");
     const { data, mimeType } = await job.image();
     return { text: await ocrPage(data, mimeType, signal), costUsd: 0 };
   }
@@ -109,7 +109,7 @@ export async function withCachedResults(
 /**
  * Reserve calls for the jobs nobody has paid for yet, all or none. When the
  * limit says no, or cannot be asked (a Redis outage), those jobs are marked
- * refused: nothing is spent, and the file still gets its text.
+ * refused: nothing is spent on them.
  */
 export async function reserveUncached(
   jobs: Job[],
@@ -119,11 +119,11 @@ export async function reserveUncached(
   if (uncached.length === 0 || !options.reserveCalls) return;
   try {
     if (await options.reserveCalls(uncached.length)) return;
-    logWarn("Vision budget refused this file; scans use OCR", {
+    logWarn("Vision budget refused this file", {
       calls: uncached.length,
     });
   } catch (error) {
-    logWarn("Could not check the vision budget; scans use OCR", {
+    logWarn("Could not check the vision budget", {
       error: errorMessage(error),
     });
   }

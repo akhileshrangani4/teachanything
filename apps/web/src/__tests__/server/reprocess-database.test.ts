@@ -283,6 +283,19 @@ describeWithDatabase("reprocess flow (needs TEST_DATABASE_URL)", () => {
     }
   });
 
+  it("counts QStash's quick retries of one job as a single attempt", async () => {
+    const fileId = await oldFile();
+    extract = async () => {
+      throw new Error("embedding outage");
+    };
+
+    for (let delivery = 0; delivery < 4; delivery++) {
+      await expect(processFile({ fileId })).rejects.toThrow();
+    }
+
+    expect((await row(fileId)).metadata?.reprocessFailure?.attempts).toBe(1);
+  });
+
   it("does not retry a file too big to read", async () => {
     const fileId = await oldFile();
     extract = async () => {

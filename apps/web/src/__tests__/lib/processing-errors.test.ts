@@ -304,7 +304,7 @@ describe("sanitizeProcessingError on the vision step", () => {
 
   it("does not pass through an ordinary error with the same wording", () => {
     expect(
-      sanitizeProcessingError(new Error(VISION_LIMIT_MESSAGES.tooSlow)),
+      sanitizeProcessingError(new Error(VISION_LIMIT_MESSAGES.dailyLimit)),
     ).toBe("File processing failed due to an internal error");
   });
 });

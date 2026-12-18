@@ -25,12 +25,21 @@ function visionCache(fileId: string): VisionCache | undefined {
   };
 }
 
-/** Spend is charged to the file owner's daily limit. */
-export function visionOptions(fileId: string, userId: string): VisionOptions {
+/**
+ * Spend is charged to the file owner's daily limit. `scansRequired` is false
+ * only for a reprocess whose earlier run transcribed no scans (see
+ * VisionOptions), so there is no earlier scan text a failure could lose.
+ */
+export function visionOptions(
+  fileId: string,
+  userId: string,
+  { scansRequired }: { scansRequired: boolean },
+): VisionOptions {
   let reported = 10;
   return {
     apiKey: env.OPENROUTER_API_KEY,
     cache: visionCache(fileId),
+    scansRequired,
     reserveCalls: async (count) =>
       redis ? reserveVisionCalls(redis, userId, count) : true,
     onProgress: (done, total) => {

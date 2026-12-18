@@ -44,6 +44,12 @@ function withTimeout<T>(
   );
 }
 
+/** Whether a file's earlier run transcribed scanned pages a reprocess could lose. */
+function hadTranscribedScans(previous: Record<string, unknown> | undefined) {
+  const visual = previous?.visual as { scannedPages?: number } | undefined;
+  return (visual?.scannedPages ?? 0) > 0;
+}
+
 /**
  * Process a file: extract content, chunk, generate embeddings, and store
  * This function is used both by the QStash job handler (production) and inline processing (development)
@@ -53,6 +59,7 @@ export async function processFile(params: {
 }): Promise<{ success: boolean; chunkCount: number }> {
   const { fileId } = params;
   let wasCompleted = false;
+  let scansRequired = true;
 
   try {
     const startTime = new Date().toISOString();
@@ -93,7 +100,9 @@ export async function processFile(params: {
       });
       return { success: false, chunkCount: 0 };
     }
-    wasCompleted = guardResult[0]!.metadata?.reprocessing === true;
+    const metadata = guardResult[0]!.metadata;
+    wasCompleted = metadata?.reprocessing === true;
+    scansRequired = !wasCompleted || hadTranscribedScans(metadata?.previous);
 
     // Get file from database
     const [file] = await db
@@ -136,7 +145,7 @@ export async function processFile(params: {
     const ragService = createRAGService();
     const { chunks: pagedChunks, visual } = await withTimeout(
       ragService.extractAndChunk(buffer, file.fileType, {
-        vision: visionOptions(fileId, file.userId),
+        vision: visionOptions(fileId, file.userId, { scansRequired }),
       }),
       EXTRACTION_TIMEOUT_MS,
       `File extraction timed out after ${EXTRACTION_TIMEOUT_MS / 1000}s`,
