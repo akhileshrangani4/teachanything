@@ -130,16 +130,46 @@ describe("readPdfVisuals", () => {
     expect(reserveCalls).toHaveBeenCalledWith(2);
   });
 
-  it("fails a scan when the budget is spent", async () => {
+  it("reads a scan with OCR, at no cost, when the budget is spent", async () => {
     coverage = [1];
+    recognizeImageText.mockResolvedValue("ocr text");
+
+    const result = await readPdfVisuals(pdf, [""], {
+      apiKey: "k",
+      reserveCalls: async () => false,
+    });
+
+    expect(result.pages).toEqual(["ocr text"]);
+    expect(result.stats).toMatchObject({ scannedPages: 1, costUsd: 0 });
+    expect(readWithVision).not.toHaveBeenCalled();
+  });
+
+  it("uses OCR for scans and skips figures when the budget cannot be checked", async () => {
+    coverage = [1, 0.5];
+    recognizeImageText.mockResolvedValue("ocr text");
+
+    const result = await readPdfVisuals(pdf, ["", TEXT], {
+      apiKey: "k",
+      reserveCalls: async () => {
+        throw new Error("Upstash 503");
+      },
+    });
+
+    expect(result.pages).toEqual(["ocr text", TEXT]);
+    expect(result.stats).toMatchObject({ figures: 0, skipped: 1 });
+    expect(readWithVision).not.toHaveBeenCalled();
+  });
+
+  it("fails rather than drop a scan's text when the budget is spent and OCR fails", async () => {
+    coverage = [1];
+    recognizeImageText.mockRejectedValue(new Error("ocr down"));
 
     await expect(
       readPdfVisuals(pdf, [""], {
         apiKey: "k",
         reserveCalls: async () => false,
       }),
-    ).rejects.toThrow(new VisionLimitError(VISION_LIMIT_MESSAGES.dailyLimit));
-    expect(readWithVision).not.toHaveBeenCalled();
+    ).rejects.toThrow("Could not read 1 scanned page(s) of this PDF");
   });
 
   it("skips figures, but keeps the text, when the budget is spent", async () => {
@@ -217,49 +247,6 @@ describe("readPdfVisuals", () => {
     const result = await readPdfVisuals(pdf, [""], { apiKey: "k", cache });
 
     expect(result.pages).toEqual(["transcribed page 1"]);
-  });
-
-  describe("when the file worked before (a reprocess)", () => {
-    const reprocess = { apiKey: "k", scansRequired: false };
-
-    it("keeps the old text of scans the budget will not pay for", async () => {
-      coverage = [1, 0.5];
-
-      const result = await readPdfVisuals(pdf, ["", TEXT], {
-        ...reprocess,
-        reserveCalls: async () => false,
-      });
-
-      expect(result.pages).toEqual(["", TEXT]);
-      expect(result.stats).toMatchObject({ scannedPages: 0, skipped: 2 });
-    });
-
-    it("keeps the old text of a scan nothing could read", async () => {
-      coverage = [1, 1];
-      readWithVision.mockImplementation(async (args) => {
-        if (page(args) === 2) throw new Error("model down");
-        return { text: "page one", costUsd: 0 };
-      });
-      recognizeImageText.mockRejectedValue(new Error("ocr down"));
-
-      const result = await readPdfVisuals(pdf, ["", ""], reprocess);
-
-      expect(result.pages).toEqual(["page one", ""]);
-      expect(result.stats).toMatchObject({ scannedPages: 1, skipped: 1 });
-    });
-
-    it("reads up to the cap of a long scan instead of failing it", async () => {
-      coverage = new Array(MAX_VISION_CALLS_PER_FILE + 5).fill(1);
-      const pages = coverage.map(() => "");
-
-      const result = await readPdfVisuals(pdf, pages, reprocess);
-
-      expect(readWithVision).toHaveBeenCalledTimes(MAX_VISION_CALLS_PER_FILE);
-      expect(result.stats).toMatchObject({
-        scannedPages: MAX_VISION_CALLS_PER_FILE,
-        skipped: 5,
-      });
-    });
   });
 
   it("skips a figure the model fails on", async () => {
@@ -402,6 +389,21 @@ describe("readOfficeVisuals", () => {
     ]);
     expect(result.stats).toMatchObject({ figures: 1, skipped: 1 });
     expect(readWithVision.mock.calls[0]![0].task).toBe("embeddedImage");
+  });
+
+  it("keeps the file's text, skipping pictures, when the budget cannot be checked", async () => {
+    extractOfficeImages.mockReturnValue([image("slide 1")]);
+
+    const result = await readOfficeVisuals(Buffer.from("zip"), DOCX, {
+      apiKey: "k",
+      reserveCalls: async () => {
+        throw new Error("Upstash 503");
+      },
+    });
+
+    expect(result.figures).toEqual([]);
+    expect(result.stats).toMatchObject({ figures: 0, skipped: 1 });
+    expect(readWithVision).not.toHaveBeenCalled();
   });
 
   it("lets a retry reuse saved descriptions, keyed by each picture's position", async () => {

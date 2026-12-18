@@ -136,7 +136,7 @@ export async function processFile(params: {
     const ragService = createRAGService();
     const { chunks: pagedChunks, visual } = await withTimeout(
       ragService.extractAndChunk(buffer, file.fileType, {
-        vision: visionOptions(fileId, file.userId, { wasCompleted }),
+        vision: visionOptions(fileId, file.userId),
       }),
       EXTRACTION_TIMEOUT_MS,
       `File extraction timed out after ${EXTRACTION_TIMEOUT_MS / 1000}s`,

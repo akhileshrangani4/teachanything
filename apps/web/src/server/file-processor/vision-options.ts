@@ -25,20 +25,12 @@ function visionCache(fileId: string): VisionCache | undefined {
   };
 }
 
-/**
- * Spend is charged to the file owner's daily limit. `wasCompleted` marks a
- * reprocess of a file that already worked, which must not fail on its scans.
- */
-export function visionOptions(
-  fileId: string,
-  userId: string,
-  { wasCompleted }: { wasCompleted: boolean },
-): VisionOptions {
+/** Spend is charged to the file owner's daily limit. */
+export function visionOptions(fileId: string, userId: string): VisionOptions {
   let reported = 10;
   return {
     apiKey: env.OPENROUTER_API_KEY,
     cache: visionCache(fileId),
-    scansRequired: !wasCompleted,
     reserveCalls: async (count) =>
       redis ? reserveVisionCalls(redis, userId, count) : true,
     onProgress: (done, total) => {

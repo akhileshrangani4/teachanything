@@ -17,7 +17,10 @@ export interface Job {
   image: () => Promise<{ data: Buffer; mimeType: string }>;
   /** Paid for by an earlier attempt; not called again. */
   cached?: VisionResult | null;
-  /** The spending limit said no; not called. */
+  /**
+   * The spending limit said no, or could not be asked: the model is not
+   * called. A scanned page is still read with OCR; a picture is skipped.
+   */
   refused?: boolean;
 }
 
@@ -63,8 +66,14 @@ async function callJob(
   options: VisionOptions,
   signal: AbortSignal,
 ): Promise<VisionResult> {
-  if (job.refused) throw new Error("Over the daily vision limit");
   signal.throwIfAborted();
+  if (job.refused) {
+    if (job.task !== "scannedPage") {
+      throw new Error("Over the daily vision limit");
+    }
+    const { data, mimeType } = await job.image();
+    return { text: await ocrPage(data, mimeType, signal), costUsd: 0 };
+  }
   const { data, mimeType } = await job.image();
   const read = { apiKey: options.apiKey, image: data, mimeType, signal };
   const result =
@@ -98,18 +107,27 @@ export async function withCachedResults(
 }
 
 /**
- * Reserve calls for the jobs nobody has paid for yet. Returns false, with
- * those jobs marked refused, when the limit says no.
+ * Reserve calls for the jobs nobody has paid for yet, all or none. When the
+ * limit says no, or cannot be asked (a Redis outage), those jobs are marked
+ * refused: nothing is spent, and the file still gets its text.
  */
 export async function reserveUncached(
   jobs: Job[],
   options: VisionOptions,
-): Promise<boolean> {
+): Promise<void> {
   const uncached = jobs.filter((job) => !job.cached);
-  if (uncached.length === 0 || !options.reserveCalls) return true;
-  if (await options.reserveCalls(uncached.length)) return true;
+  if (uncached.length === 0 || !options.reserveCalls) return;
+  try {
+    if (await options.reserveCalls(uncached.length)) return;
+    logWarn("Vision budget refused this file; scans use OCR", {
+      calls: uncached.length,
+    });
+  } catch (error) {
+    logWarn("Could not check the vision budget; scans use OCR", {
+      error: errorMessage(error),
+    });
+  }
   for (const job of uncached) job.refused = true;
-  return false;
 }
 
 let ocrQueue: Promise<unknown> = Promise.resolve();
@@ -125,10 +143,23 @@ function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/** Local OCR: free, gets the text but no figure descriptions. */
+function ocrPage(
+  image: Buffer,
+  mimeType: string,
+  signal: AbortSignal,
+): Promise<string> {
+  return oneAtATime(() => {
+    signal.throwIfAborted();
+    return recognizeImageText(image, mimeType, {
+      timeoutMs: OCR_FALLBACK_TIMEOUT_MS,
+    });
+  });
+}
+
 /**
- * Vision failures on a required scan (an outage, a truncated answer, a
- * refusal) fall back to local OCR, which gets the text but not figure
- * descriptions. Not tried after the deadline.
+ * Vision failures on a scan (an outage, a truncated answer, a refusal) fall
+ * back to local OCR. Not tried after the deadline.
  */
 async function readScannedPage(params: {
   apiKey: string;
@@ -143,12 +174,7 @@ async function readScannedPage(params: {
     logWarn("Vision model could not read a scanned page; using OCR", {
       error: errorMessage(error),
     });
-    const text = await oneAtATime(() => {
-      params.signal.throwIfAborted();
-      return recognizeImageText(params.image, params.mimeType, {
-        timeoutMs: OCR_FALLBACK_TIMEOUT_MS,
-      });
-    });
+    const text = await ocrPage(params.image, params.mimeType, params.signal);
     return { text, costUsd: 0 };
   }
 }

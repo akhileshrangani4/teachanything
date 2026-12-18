@@ -13,9 +13,12 @@ import {
 export type { VisionResult } from "./vision";
 
 /**
- * Scanned pages are required content: if they cannot be read, the file fails
- * with a message saying why. Picture descriptions are extras: when they fail,
- * time out, or the budget says no, the file still finishes with its text.
+ * Scanned pages are required content: if one cannot be read, even by OCR, this
+ * throws. On a first upload the file fails with a message saying why; when a
+ * file that already worked is reprocessed, the pipeline keeps its previous
+ * chunks instead, so a scan's earlier text is never replaced with nothing.
+ * Picture descriptions are extras: when they fail, time out, or the budget
+ * says no, the file still finishes with its text.
  */
 
 /** Vision calls per file, scanned pages first. */
@@ -41,12 +44,6 @@ export interface VisionOptions {
    * so it neither pays for nor counts against the limit for those calls again.
    */
   cache?: VisionCache;
-  /**
-   * False when the file already worked before (a reprocess): a scanned page
-   * that cannot be read keeps its old text instead of failing a working file.
-   * Defaults to true.
-   */
-  scansRequired?: boolean;
 }
 
 /** Keys are stable for one file: a page number or a picture's position. */
@@ -80,8 +77,6 @@ export class VisionLimitError extends Error {
  */
 export const VISION_LIMIT_MESSAGES = {
   tooManyScannedPages: `This PDF has more scanned pages than can be read in one file (up to ${MAX_VISION_CALLS_PER_FILE}). Split it into smaller PDFs and upload them separately.`,
-  dailyLimit:
-    "Today's limit for reading scanned pages has been reached. Try uploading this file again tomorrow.",
   tooSlow:
     "Reading the scanned pages of this PDF took too long. Split it into smaller PDFs and upload them separately.",
 } as const;
@@ -112,13 +107,12 @@ async function classifyPages(
   pdf: PdfPages,
   pages: string[],
   signal: AbortSignal,
-  scansRequired: boolean,
 ): Promise<{ scanned: number[]; figures: number[] }> {
   const scanned: number[] = [];
   const figures: number[] = [];
   for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
     if (signal.aborted) {
-      if (scansRequired && !pages.slice(pageNumber - 1).every(hasText)) {
+      if (!pages.slice(pageNumber - 1).every(hasText)) {
         throw new VisionLimitError(VISION_LIMIT_MESSAGES.tooSlow);
       }
       break;
@@ -163,12 +157,11 @@ export async function readPdfVisuals(
 
   try {
     const signal = deadlineSignal(options);
-    const scansRequired = options.scansRequired ?? true;
-    const found = await classifyPages(pdf, pages, signal, scansRequired);
-    if (scansRequired && found.scanned.length > MAX_VISION_CALLS_PER_FILE) {
+    const found = await classifyPages(pdf, pages, signal);
+    if (found.scanned.length > MAX_VISION_CALLS_PER_FILE) {
       throw new VisionLimitError(VISION_LIMIT_MESSAGES.tooManyScannedPages);
     }
-    const scanned = found.scanned.slice(0, MAX_VISION_CALLS_PER_FILE);
+    const scanned = found.scanned;
     const described = found.figures.slice(
       0,
       MAX_VISION_CALLS_PER_FILE - scanned.length,
@@ -191,13 +184,7 @@ export async function readPdfVisuals(
       })),
       options,
     );
-    const isFunded = await reserveUncached(jobs, options);
-    const hasRefusedScan = jobs
-      .slice(0, scanned.length)
-      .some((job) => job.refused);
-    if (!isFunded && scansRequired && hasRefusedScan) {
-      throw new VisionLimitError(VISION_LIMIT_MESSAGES.dailyLimit);
-    }
+    await reserveUncached(jobs, options);
 
     const { outcomes, costUsd } = await runJobs(jobs, options, signal);
 
@@ -205,7 +192,7 @@ export async function readPdfVisuals(
     const failedScans = scanOutcomes.flatMap((outcome) =>
       outcome.ok ? [] : [outcome.error],
     );
-    if (scansRequired && failedScans.length > 0) {
+    if (failedScans.length > 0) {
       // Out of time after real progress means the file is too big to finish.
       // Out of time with nothing read is more likely an outage: retryable.
       if (signal.aborted && scanOutcomes.some((outcome) => outcome.ok)) {

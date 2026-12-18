@@ -24,8 +24,6 @@ jest.unstable_mockModule("@/server/file-processor/file-status", () => ({
 const { visionOptions } =
   await import("@/server/file-processor/vision-options");
 
-const firstRun = { wasCompleted: false };
-
 describe("visionOptions", () => {
   beforeEach(() => {
     reserveVisionCalls.mockReset();
@@ -34,7 +32,7 @@ describe("visionOptions", () => {
 
   it("charges every call to the file's owner, in one request", async () => {
     reserveVisionCalls.mockResolvedValue(true);
-    const options = visionOptions("file-1", "user-1", firstRun);
+    const options = visionOptions("file-1", "user-1");
 
     await expect(options.reserveCalls!(12)).resolves.toBe(true);
     expect(reserveVisionCalls).toHaveBeenCalledWith(redis, "user-1", 12);
@@ -44,13 +42,11 @@ describe("visionOptions", () => {
   it("says no once the owner's daily limit is spent", async () => {
     reserveVisionCalls.mockResolvedValue(false);
 
-    await expect(
-      visionOptions("f", "u", firstRun).reserveCalls!(1),
-    ).resolves.toBe(false);
+    await expect(visionOptions("f", "u").reserveCalls!(1)).resolves.toBe(false);
   });
 
   it("saves each result per file for a day, so a QStash retry can reuse it", async () => {
-    const { cache } = visionOptions("file-1", "u", firstRun);
+    const { cache } = visionOptions("file-1", "u");
     const result = { text: "page", costUsd: 0.002 };
     redisGet.mockResolvedValue(result);
 
@@ -67,15 +63,8 @@ describe("visionOptions", () => {
     expect(redisGet).toHaveBeenCalledWith("vision-result:file-1:page-3");
   });
 
-  it("requires scans on a first run, but not when reprocessing a file that worked", () => {
-    expect(visionOptions("f", "u", firstRun).scansRequired).toBe(true);
-    expect(visionOptions("f", "u", { wasCompleted: true }).scansRequired).toBe(
-      false,
-    );
-  });
-
   it("moves the extracting bar from 10% to 30%, once per step", () => {
-    const { onProgress } = visionOptions("file-1", "u", firstRun);
+    const { onProgress } = visionOptions("file-1", "u");
 
     for (let done = 1; done <= 40; done++) onProgress!(done, 40);
 
