@@ -6,7 +6,14 @@
  * text through the `pagerender` hook instead, keyed by page number, which keeps
  * page N's text at index N-1 even when a page fails to parse (pdf-parse
  * swallows that error and moves on; the slot stays "").
+ *
+ * pdf-parse bundles a 2017 pdf.js, which gives up on structural damage that
+ * scanner output often has (a bad cross-reference table). When it cannot open
+ * a file, the current pdf.js (pdfjs-dist, already used for the vision step)
+ * reads the text instead, so a damaged scan still reaches the vision step.
  */
+import { logWarn } from "@teachanything/logger";
+import { openPdfDocument } from "./pdf-pages";
 
 interface PdfParsePage {
   pageNumber: number;
@@ -40,6 +47,39 @@ async function renderPageText(page: PdfParsePage): Promise<string> {
  * no text layer, such as a scan, is an empty string.
  */
 export async function extractPdfPages(buffer: Buffer): Promise<string[]> {
+  checkPdfHeader(buffer);
+  try {
+    return await extractWithPdfParse(buffer);
+  } catch (error) {
+    try {
+      const pages = await extractWithPdfjs(buffer);
+      logWarn("pdf-parse could not open a PDF; read it with pdfjs-dist", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return pages;
+    } catch {
+      // Report pdf-parse's error: the one the error messages are written for
+      // (a password-protected file, for example).
+      throw error;
+    }
+  }
+}
+
+async function extractWithPdfjs(buffer: Buffer): Promise<string[]> {
+  const doc = await openPdfDocument(buffer);
+  try {
+    const pages: string[] = [];
+    for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber++) {
+      const page = await doc.getPage(pageNumber);
+      pages.push(await renderPageText(page as unknown as PdfParsePage));
+    }
+    return pages;
+  } finally {
+    await doc.destroy();
+  }
+}
+
+function checkPdfHeader(buffer: Buffer): void {
   if (buffer.length === 0) {
     throw new Error("Empty buffer: cannot extract PDF from empty buffer");
   }
@@ -47,7 +87,9 @@ export async function extractPdfPages(buffer: Buffer): Promise<string[]> {
   if (header !== "%PDF") {
     throw new Error(`Invalid PDF format: expected PDF header, got "${header}"`);
   }
+}
 
+async function extractWithPdfParse(buffer: Buffer): Promise<string[]> {
   // Import the implementation module directly, NOT the package root.
   //
   // pdf-parse@1.1.1's index.js runs `let isDebugMode = !module.parent` at

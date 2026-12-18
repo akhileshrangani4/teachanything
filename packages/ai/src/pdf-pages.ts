@@ -8,8 +8,8 @@ import type { PDFDocumentProxy } from "pdfjs-dist/types/src/display/api";
  *
  * Uses pdfjs-dist (with @napi-rs/canvas, which pdfjs-dist picks up on its own
  * in Node) because pdf-parse bundles a 2017 pdf.js that cannot render. Text
- * extraction stays on pdf-parse (see pdf-text.ts), so a rendering problem here
- * can only cost the picture descriptions, never a PDF's text.
+ * extraction stays on pdf-parse, and uses pdfjs-dist only when pdf-parse cannot
+ * open a file (see pdf-text.ts).
  */
 
 /** Enough for the model to read body text off a scan. */
@@ -199,10 +199,13 @@ export interface PdfPages {
   destroy(): Promise<void>;
 }
 
-export async function openPdfPages(buffer: Buffer): Promise<PdfPages> {
-  const { getDocument, OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+/** Open a PDF with the current pdf.js, which reads files pdf-parse cannot. */
+export async function openPdfDocument(
+  buffer: Buffer,
+): Promise<PDFDocumentProxy> {
+  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const assets = pdfjsAssetsDir();
-  const doc: PDFDocumentProxy = await getDocument({
+  return getDocument({
     // pdf.js transfers (detaches) the array it is given; copy so the caller's
     // buffer stays usable.
     data: new Uint8Array(buffer),
@@ -213,6 +216,11 @@ export async function openPdfPages(buffer: Buffer): Promise<PdfPages> {
     wasmUrl: join(assets, "wasm") + "/",
     verbosity: 0,
   }).promise;
+}
+
+export async function openPdfPages(buffer: Buffer): Promise<PdfPages> {
+  const { OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const doc = await openPdfDocument(buffer);
 
   return {
     numPages: doc.numPages,
