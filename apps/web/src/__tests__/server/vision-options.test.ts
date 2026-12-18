@@ -1,8 +1,8 @@
 import { jest, describe, it, expect, beforeEach } from "@jest/globals";
 
-const limit =
+const reserveVisionCalls =
   jest.fn<
-    (id: string, options: { rate: number }) => Promise<{ success: boolean }>
+    (client: unknown, userId: string, calls: number) => Promise<boolean>
   >();
 const updateProgress = jest.fn<(...args: unknown[]) => Promise<void>>();
 const redisGet = jest.fn<(key: string) => Promise<unknown>>();
@@ -12,9 +12,10 @@ const redisSet =
 jest.unstable_mockModule("@/lib/env", () => ({
   env: { OPENROUTER_API_KEY: "or-key" },
 }));
-jest.unstable_mockModule("@/server/rate-limit", () => ({
-  fileVisionRateLimit: { limit },
-  redis: { get: redisGet, set: redisSet },
+const redis = { get: redisGet, set: redisSet };
+jest.unstable_mockModule("@/server/rate-limit", () => ({ redis }));
+jest.unstable_mockModule("@/server/file-processor/vision-budget", () => ({
+  reserveVisionCalls,
 }));
 jest.unstable_mockModule("@/server/file-processor/file-status", () => ({
   updateProgress,
@@ -27,21 +28,21 @@ const firstRun = { wasCompleted: false };
 
 describe("visionOptions", () => {
   beforeEach(() => {
-    limit.mockReset();
+    reserveVisionCalls.mockReset();
     updateProgress.mockReset().mockResolvedValue(undefined);
   });
 
   it("charges every call to the file's owner, in one request", async () => {
-    limit.mockResolvedValue({ success: true });
+    reserveVisionCalls.mockResolvedValue(true);
     const options = visionOptions("file-1", "user-1", firstRun);
 
     await expect(options.reserveCalls!(12)).resolves.toBe(true);
-    expect(limit).toHaveBeenCalledWith("user-1", { rate: 12 });
+    expect(reserveVisionCalls).toHaveBeenCalledWith(redis, "user-1", 12);
     expect(options.apiKey).toBe("or-key");
   });
 
   it("says no once the owner's daily limit is spent", async () => {
-    limit.mockResolvedValue({ success: false });
+    reserveVisionCalls.mockResolvedValue(false);
 
     await expect(
       visionOptions("f", "u", firstRun).reserveCalls!(1),

@@ -57,14 +57,6 @@ export const fileUploadRateLimit = createLimiter({
   prefix: "@ratelimit/file-upload",
 });
 
-// Vision model calls (scanned PDF pages, picture descriptions) per file owner
-// per day, about $0.40 at today's price. Must stay above
-// MAX_VISION_CALLS_PER_FILE (60) so the largest file can still run.
-export const fileVisionRateLimit = createLimiter({
-  window: [200, "1 d"],
-  prefix: "@ratelimit/file-vision",
-});
-
 // Rate limiter for chatbot creation
 // 10 chatbots per hour per user
 export const chatbotCreationRateLimit = createLimiter({

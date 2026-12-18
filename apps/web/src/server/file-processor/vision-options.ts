@@ -5,8 +5,9 @@ import type {
 } from "@teachanything/ai";
 import { env } from "@/lib/env";
 import { logWarn } from "@/lib/logger";
-import { fileVisionRateLimit, redis } from "@/server/rate-limit";
+import { redis } from "@/server/rate-limit";
 import { updateProgress } from "./file-status";
+import { reserveVisionCalls } from "./vision-budget";
 
 /** Long enough to cover every QStash retry of one upload. */
 const CACHE_TTL_SECONDS = 24 * 60 * 60;
@@ -38,13 +39,8 @@ export function visionOptions(
     apiKey: env.OPENROUTER_API_KEY,
     cache: visionCache(fileId),
     scansRequired: !wasCompleted,
-    reserveCalls: async (count) => {
-      if (!fileVisionRateLimit) return true;
-      const { success } = await fileVisionRateLimit.limit(userId, {
-        rate: count,
-      });
-      return success;
-    },
+    reserveCalls: async (count) =>
+      redis ? reserveVisionCalls(redis, userId, count) : true,
     onProgress: (done, total) => {
       const percentage = 10 + Math.floor((done / total) * 20);
       if (percentage === reported) return;
