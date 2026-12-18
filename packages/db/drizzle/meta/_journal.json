@@ -183,6 +183,13 @@
       "when": 1795227180251,
       "tag": "0025_registration_emails",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797634242827,
+      "tag": "0026_enable_rls_on_all_tables",
+      "breakpoints": true
     }
   ]
 }

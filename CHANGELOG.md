@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.43.2](https://github.com/akhileshrangani4/teachanything/compare/v1.43.1...v1.43.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **db:** enable row level security on every table ([#612](https://github.com/akhileshrangani4/teachanything/issues/612)) ([a2d0bcc](https://github.com/akhileshrangani4/teachanything/commit/a2d0bcc8fddcfb3bcb6ed80bdf188c1ea1965336))
+
 ## [1.43.1](https://github.com/akhileshrangani4/teachanything/compare/v1.43.0...v1.43.1) (2026-12-06)
 
 
