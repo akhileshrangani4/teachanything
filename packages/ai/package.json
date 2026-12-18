@@ -16,8 +16,8 @@
   "dependencies": {
     "@ai-sdk/openai": "^3.0.112",
     "@langchain/community": "^1.1.29",
-    "@langchain/core": "^1.2.11",
-    "@langchain/textsplitters": "^1.0.0",
+    "@langchain/core": "^1.5.5",
+    "@langchain/textsplitters": "^1.0.2",
     "@mozilla/readability": "^0.6.0",
     "@openrouter/ai-sdk-provider": "^1.5.4",
     "@teachanything/logger": "*",
@@ -28,12 +28,12 @@
     "cheerio": "^1.2.0",
     "js-tiktoken": "^1.0.12",
     "jsdom": "^26.1.0",
-    "langchain": "^1.5.11",
-    "mammoth": "^1.12.3",
+    "langchain": "^1.6.11",
+    "mammoth": "^1.13.1",
     "nanoid": "^5.1.11",
     "officeparser": "^6.1.0",
     "pdf-parse": "^1.1.1",
-    "robots-parser": "^3.0.1",
+    "robots-parser": "^3.1.2",
     "tesseract.js": "^7.0.0"
   },
   "scripts": {
