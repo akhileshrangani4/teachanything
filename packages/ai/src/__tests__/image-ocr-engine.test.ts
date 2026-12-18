@@ -35,7 +35,7 @@ describe("image OCR with the real engine", () => {
   });
 
   it("produces chunks the pipeline can embed, without page numbers", async () => {
-    const chunks = await service.extractAndChunk(
+    const { chunks } = await service.extractAndChunk(
       fixture("text.png"),
       "image/png",
     );

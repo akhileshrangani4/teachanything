@@ -17,6 +17,7 @@ import {
 import { logError, logInfo, logWarn } from "@/lib/logger";
 import type { db as dbType } from "@teachanything/db";
 import type { RagTiming } from "@/server/chat/turn-timing";
+import { isSearchableFile } from "@/server/searchable-files";
 
 export interface BuildRAGContextParams {
   chatbotId: string;
@@ -76,7 +77,7 @@ export async function buildRAGContext(
     .where(
       and(
         eq(chatbotFileAssociations.chatbotId, params.chatbotId),
-        eq(userFiles.processingStatus, "completed"),
+        isSearchableFile,
       ),
     );
 

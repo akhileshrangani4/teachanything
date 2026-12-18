@@ -20,6 +20,8 @@ jest.unstable_mockModule("@/server/qstash", () => ({
 }));
 jest.unstable_mockModule("@/server/file-processor", () => ({
   CURRENT_PROCESSING_VERSION: 2,
+  MAX_REPROCESS_ATTEMPTS: 3,
+  REPROCESS_RETRY_AFTER: "1 day",
   processFile: jest.fn(),
 }));
 jest.unstable_mockModule("@/lib/logger", () => ({

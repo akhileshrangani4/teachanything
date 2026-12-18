@@ -3,6 +3,7 @@ import { userFiles } from "@teachanything/db/schema";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { excludeCrawledPages, isCrawledPagePath } from "./crawled-page-files";
 import { logInfo, logError } from "@/lib/logger";
+import { restoreAfterFailedReprocess } from "@/server/file-processor/processing-version";
 
 /**
  * A file sitting in `pending` this long never had its job picked up -- the
@@ -213,9 +214,21 @@ export async function sweepStaleFiles(params: {
     // Grouped by the message each status earns, and re-checked against the
     // status in the WHERE clause so a file that started making progress between
     // the read and the write is left alone.
+    // A reprocess of a file that already worked goes back to its previous
+    // chunks, which it never stopped serving, rather than to "failed".
+    const isReprocess = (file: (typeof stale)[number]) =>
+      file.metadata?.reprocessing === true;
+    await restoreAfterFailedReprocess(
+      db,
+      stale.filter(isReprocess).map((file) => file.id),
+      staleFileError("processing"),
+    );
+
     for (const status of IN_PROGRESS_STATUSES) {
       const ids = stale
-        .filter((file) => file.processingStatus === status)
+        .filter(
+          (file) => file.processingStatus === status && !isReprocess(file),
+        )
         .map((file) => file.id);
       if (ids.length === 0) continue;
 

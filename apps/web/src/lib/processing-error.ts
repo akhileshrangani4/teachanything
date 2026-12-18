@@ -25,6 +25,12 @@ export const STORAGE_MISSING_ERROR =
  */
 export function sanitizeProcessingError(error: unknown): string {
   const msg = error instanceof Error ? error.message : String(error);
+  if (error instanceof Error && error.name === "VisionLimitError") return msg;
+  // Thrown by readPdfVisuals when neither the model nor OCR read a page.
+  // Retried by the queue first, so by now it has failed several times.
+  if (msg.includes("scanned page(s) of this PDF")) {
+    return "Some scanned pages of this PDF could not be read. Try uploading it again later.";
+  }
   // Image (OCR) failures come first: two of them also match generic branches
   // below ("timed out", "no readable text") whose advice is wrong for images.
   const imageMessage = sanitizeImageError(msg);
@@ -32,11 +38,9 @@ export function sanitizeProcessingError(error: unknown): string {
   if (msg.includes("timed out")) return "File processing timed out";
   if (msg.includes("Unsupported file type")) return msg;
   if (msg.includes("no readable text")) {
-    // Overwhelmingly a scan or an image-only export: there is no text layer to
-    // extract, and no amount of retrying will create one.
     return (
-      "No readable text found. If this is a scanned document, it needs to be " +
-      "run through OCR (or re-exported as a text PDF) before it can be used."
+      "No readable text was found in this file. Check that it opens and " +
+      "shows text or pictures on your computer, then upload it again."
     );
   }
   // Both thrown by `assertFileSignature`, before any parser runs. Named ahead of

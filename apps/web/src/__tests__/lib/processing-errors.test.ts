@@ -1,4 +1,8 @@
 import { describe, it, expect } from "@jest/globals";
+import {
+  VISION_LIMIT_MESSAGES,
+  VisionLimitError,
+} from "@teachanything/ai/visual-content";
 import { sanitizeProcessingError } from "@/lib/processing-error";
 
 /**
@@ -13,9 +17,9 @@ import { sanitizeProcessingError } from "@/lib/processing-error";
 describe("sanitizeProcessingError", () => {
   const cases: Array<[string, string, string]> = [
     [
-      "scanned / image-only PDF",
+      "PDF with nothing to read",
       "PDF contains no readable text content",
-      "OCR",
+      "No readable text was found",
     ],
     [
       "empty upload",
@@ -78,7 +82,7 @@ describe("sanitizeProcessingError", () => {
     [
       "word with no text",
       "Word document contains no readable text content",
-      "OCR",
+      "No readable text was found",
     ],
     [
       "password protected",
@@ -279,11 +283,28 @@ describe("sanitizeProcessingError on image uploads", () => {
     expect(result).not.toContain("/var/task");
   });
 
-  it("leaves a PDF with no text on the PDF advice", () => {
+  it("leaves a PDF with no text on the general advice", () => {
     expect(
       sanitizeProcessingError(
         new Error("PDF contains no readable text content"),
       ),
-    ).toContain("OCR");
+    ).toContain("No readable text was found");
+  });
+});
+
+describe("sanitizeProcessingError on the vision step", () => {
+  it.each(Object.values(VISION_LIMIT_MESSAGES))(
+    "passes the owner-facing limit message through: %s",
+    (message) => {
+      expect(sanitizeProcessingError(new VisionLimitError(message))).toBe(
+        message,
+      );
+    },
+  );
+
+  it("does not pass through an ordinary error with the same wording", () => {
+    expect(
+      sanitizeProcessingError(new Error(VISION_LIMIT_MESSAGES.dailyLimit)),
+    ).toBe("File processing failed due to an internal error");
   });
 });
