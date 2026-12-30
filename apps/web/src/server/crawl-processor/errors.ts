@@ -1,3 +1,12 @@
+import {
+  isPermanentProviderError,
+  isTransientError,
+} from "@teachanything/ai/error-utils";
+
+/** The page itself is fine, so the repair job tries it again on its own. */
+export const AI_UNAVAILABLE_PAGE_ERROR =
+  "The AI service was unavailable, so this page could not be saved. It will be tried again automatically.";
+
 /**
  * Signals that the source stopped being ours to advance -- stopped by the user
  * or timed out by the stale sweep -- so the caller unwinds without writing a
@@ -41,4 +50,17 @@ export function getFriendlyErrorMessage(error: unknown): string {
   if (msg.includes("No content") || msg.includes("empty"))
     return "No readable content found on this page.";
   return "Failed to process this page. It may be unavailable or unsupported.";
+}
+
+/**
+ * Why a page could not be saved. Fetching it reports failures without throwing,
+ * so a quota or rate-limit error here came from the embedding provider, not
+ * from the site.
+ */
+export function getPageErrorMessage(error: unknown): string {
+  const msg = error instanceof Error ? error.message : String(error);
+  if (isPermanentProviderError(msg) || isTransientError(msg)) {
+    return AI_UNAVAILABLE_PAGE_ERROR;
+  }
+  return getFriendlyErrorMessage(error);
 }

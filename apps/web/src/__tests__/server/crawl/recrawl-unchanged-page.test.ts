@@ -20,6 +20,7 @@ type Row = Record<string, unknown>;
 let rows: Map<unknown, Row[]>;
 let updates: { table: unknown; values: Row }[];
 let inserts: { table: unknown; values: unknown }[];
+let embed: () => Promise<number[][]>;
 
 /** A query builder: every method chains, awaiting it gives `result`. */
 function query(result: Row[]) {
@@ -72,13 +73,15 @@ jest.unstable_mockModule("@teachanything/ai", () => ({
   createOpenRouterClient: () => ({}),
   createRAGService: () => ({
     chunkText: async (text: string) => [text],
-    generateEmbeddingsForChunks: async () => [[0.1]],
+    generateEmbeddingsForChunks: () => embed(),
     countTokens: async () => 3,
   }),
 }));
 
 const { processCrawlPage } =
   await import("@/server/crawl-processor/content-pipeline");
+const { AI_UNAVAILABLE_PAGE_ERROR, getPageErrorMessage } =
+  await import("@/server/crawl-processor/errors");
 
 function pageStatuses() {
   return updates
@@ -87,6 +90,7 @@ function pageStatuses() {
 }
 
 beforeEach(() => {
+  embed = async () => [[0.1]];
   updates = [];
   inserts = [];
   rows = new Map<unknown, Row[]>([
@@ -141,4 +145,48 @@ describe("re-crawling a page whose content has not changed", () => {
       ]);
     },
   );
+});
+
+describe("a page that cannot be saved", () => {
+  it("does not touch the file, which still has its old text", async () => {
+    embed = async () => {
+      throw new Error("You have no credits remaining.");
+    };
+
+    await processCrawlPage({ crawledPageId: "page-1" });
+
+    expect(pageStatuses()).toEqual(["processing", "failed"]);
+    expect(updates.filter((u) => u.table === userFiles)).toEqual([]);
+  });
+
+  it("is told apart from a page whose site is the problem", () => {
+    expect(getPageErrorMessage(new Error("no credits remaining"))).toBe(
+      AI_UNAVAILABLE_PAGE_ERROR,
+    );
+    expect(getPageErrorMessage(new Error("404 Not Found"))).not.toBe(
+      AI_UNAVAILABLE_PAGE_ERROR,
+    );
+  });
+});
+
+describe("a page whose crawl has settled", () => {
+  beforeEach(() => {
+    rows.set(crawlSources, [
+      {
+        id: "source-1",
+        status: "completed",
+        metadata: { robotsText: "" },
+      },
+    ]);
+  });
+
+  it("is left alone by a late crawl job", async () => {
+    await processCrawlPage({ crawledPageId: "page-1" });
+    expect(updates).toEqual([]);
+  });
+
+  it("is saved again by a repair", async () => {
+    await processCrawlPage({ crawledPageId: "page-1", isRepair: true });
+    expect(pageStatuses()).toEqual(["processing", "completed"]);
+  });
 });
