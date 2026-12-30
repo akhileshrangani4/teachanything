@@ -4,6 +4,7 @@ import {
   CURRENT_PROCESSING_VERSION,
   processFile,
 } from "@/server/file-processor";
+import { excludeCrawledPages } from "@/server/crawled-page-files";
 import { publishFileProcessingJob } from "@/server/qstash";
 import { env } from "@/lib/env";
 import { logError, logInfo } from "@/lib/logger";
@@ -32,6 +33,9 @@ const isOldVersion = or(
  * Lazily reprocess files ingested under an older processing version so they gain
  * page-aware chunks + pageNumber metadata (issue #271). Non-blocking and
  * best-effort: never throws into the chat path.
+ *
+ * Uploads only. A crawled page has no stored file to read again, so processing
+ * it would delete its chunks and leave nothing to rebuild them from.
  */
 export async function maybeEnqueueReprocess(
   db: typeof DbType,
@@ -46,6 +50,7 @@ export async function maybeEnqueueReprocess(
         and(
           eq(chatbotFileAssociations.chatbotId, chatbotId),
           eq(userFiles.processingStatus, "completed"),
+          excludeCrawledPages,
           isOldVersion,
           isNotQueued,
         ),

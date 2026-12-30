@@ -145,6 +145,38 @@ export function staleFileError(status: string): string {
 }
 
 /**
+ * What a stale file becomes when it has something of its own to keep, or null
+ * when it is simply failed along with the others.
+ */
+function settleOnItsOwn({
+  processingStatus,
+  metadata,
+}: Pick<
+  typeof userFiles.$inferSelect,
+  "processingStatus" | "metadata"
+>): Partial<typeof userFiles.$inferInsert> | null {
+  // A dead reprocess goes back to how the file was, not to `failed`: its
+  // previous chunks are still there and it never stopped serving them.
+  if (metadata?.reprocessing) {
+    return {
+      processingStatus: "completed",
+      metadata: metadata.previous ?? {},
+    };
+  }
+  // Losing the attempts would let the repair job retry this file forever.
+  if (metadata?.repair) {
+    return {
+      processingStatus: "failed",
+      metadata: {
+        error: staleFileError(processingStatus),
+        repair: metadata.repair,
+      },
+    };
+  }
+  return null;
+}
+
+/**
  * Mark abandoned file-processing runs as failed so they stop spinning forever
  * and the owner can retry or delete them.
  *
@@ -210,12 +242,31 @@ export async function sweepStaleFiles(params: {
       return;
     }
 
-    // Grouped by the message each status earns, and re-checked against the
-    // status in the WHERE clause so a file that started making progress between
-    // the read and the write is left alone.
+    // Both writes below re-check the status in the WHERE clause, so a file that
+    // moved on between the read and the write is left alone.
+
+    for (const file of stale) {
+      const settled = settleOnItsOwn(file);
+      if (!settled) continue;
+
+      await db
+        .update(userFiles)
+        .set(settled)
+        .where(
+          and(
+            eq(userFiles.id, file.id),
+            eq(userFiles.processingStatus, file.processingStatus),
+          ),
+        );
+    }
+
+    // The rest, grouped by the message each status earns.
     for (const status of IN_PROGRESS_STATUSES) {
       const ids = stale
-        .filter((file) => file.processingStatus === status)
+        .filter(
+          (file) =>
+            file.processingStatus === status && settleOnItsOwn(file) === null,
+        )
         .map((file) => file.id);
       if (ids.length === 0) continue;
 

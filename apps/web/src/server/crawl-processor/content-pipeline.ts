@@ -18,7 +18,7 @@ import {
 import { env } from "@/lib/env";
 import { logInfo, logError } from "@/lib/logger";
 import { mergeCrawledPageMetadata } from "../crawler-metadata-sql";
-import { CrawledPageDeletedError, getFriendlyErrorMessage } from "./errors";
+import { CrawledPageDeletedError, getPageErrorMessage } from "./errors";
 
 /**
  * The page statuses `processCrawlPage` claims unconditionally.
@@ -78,10 +78,27 @@ async function markPageBlocked(
     .where(eq(crawledPages.id, crawledPageId));
 }
 
+/**
+ * Whether the page's file is still searchable. A page can keep its content hash
+ * after its file failed and lost its chunks, and skipping that page as
+ * unchanged would leave it empty for good.
+ */
+async function hasSearchableFile(userFileId: string | null): Promise<boolean> {
+  if (!userFileId) return false;
+  const [file] = await db
+    .select({ status: userFiles.processingStatus })
+    .from(userFiles)
+    .where(eq(userFiles.id, userFileId))
+    .limit(1);
+  return file?.status === "completed";
+}
+
 export async function processCrawlPage(params: {
   crawledPageId: string;
+  /** Run by the repair job, long after the page's crawl settled. */
+  isRepair?: boolean;
 }): Promise<void> {
-  const { crawledPageId } = params;
+  const { crawledPageId, isRepair = false } = params;
 
   try {
     const [page] = await db
@@ -108,7 +125,11 @@ export async function processCrawlPage(params: {
 
     // The source settled (stopped by the user, or timed out by the stale sweep)
     // while this job sat in the queue. Drain without reviving it.
-    if (source.status !== "crawling" && source.status !== "discovering") {
+    if (
+      !isRepair &&
+      source.status !== "crawling" &&
+      source.status !== "discovering"
+    ) {
       logInfo("Crawl no longer running, skipping page", {
         crawledPageId,
         status: source.status,
@@ -194,7 +215,11 @@ export async function processCrawlPage(params: {
       return;
     }
 
-    if (page.contentHash && page.contentHash === pageContent.contentHash) {
+    if (
+      page.contentHash &&
+      page.contentHash === pageContent.contentHash &&
+      (await hasSearchableFile(claimedUserFileId))
+    ) {
       await db
         .update(crawledPages)
         .set({ status: "skipped", updatedAt: new Date() })
@@ -386,25 +411,15 @@ export async function processCrawlPage(params: {
 
     logError(error, "Crawl page processing failed", { crawledPageId });
 
-    const [failedPage] = await db
-      .select({ userFileId: crawledPages.userFileId })
-      .from(crawledPages)
-      .where(eq(crawledPages.id, crawledPageId))
-      .limit(1);
-
-    if (failedPage?.userFileId) {
-      await db
-        .update(userFiles)
-        .set({ processingStatus: "failed" })
-        .where(eq(userFiles.id, failedPage.userFileId));
-    }
-
+    // Only the page is marked. Its file is written in the transaction above,
+    // which rolled back, so a page that already worked still has its old text
+    // and stays searchable.
     await db
       .update(crawledPages)
       .set({
         status: "failed",
         metadata: mergeCrawledPageMetadata({
-          error: getFriendlyErrorMessage(error),
+          error: getPageErrorMessage(error),
         }),
         updatedAt: new Date(),
       })

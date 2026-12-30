@@ -6,6 +6,8 @@
  * file is queued only by the turn that claims it, never again by the next.
  */
 import { jest, describe, it, expect, beforeEach } from "@jest/globals";
+import { PgDialect } from "drizzle-orm/pg-core";
+import type { SQL } from "drizzle-orm";
 
 process.env.SKIP_ENV_VALIDATION = "1";
 process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test";
@@ -36,17 +38,16 @@ function mockDb(candidates: unknown[], claimed: unknown[]) {
       where: () => ({ returning: () => Promise.resolve(claimed) }),
     }),
   }));
+  const candidateWhere = jest.fn<
+    (condition: SQL) => { limit: () => Promise<unknown[]> }
+  >(() => ({ limit: () => Promise.resolve(candidates) }));
   const db = {
     select: () => ({
-      from: () => ({
-        innerJoin: () => ({
-          where: () => ({ limit: () => Promise.resolve(candidates) }),
-        }),
-      }),
+      from: () => ({ innerJoin: () => ({ where: candidateWhere }) }),
     }),
     update,
   };
-  return { db: db as never, update };
+  return { db: db as never, update, candidateWhere };
 }
 
 beforeEach(() => {
@@ -85,5 +86,17 @@ describe("maybeEnqueueReprocess", () => {
 
     expect(update).not.toHaveBeenCalled();
     expect(mockPublish).not.toHaveBeenCalled();
+  });
+
+  it("never picks a crawled page, which has no stored file to rebuild from", async () => {
+    const { db, candidateWhere } = mockDb([], []);
+
+    await maybeEnqueueReprocess(db, "bot-1");
+
+    const { sql, params } = new PgDialect().sqlToQuery(
+      candidateWhere.mock.calls[0]![0],
+    );
+    expect(sql).toMatch(/not "user_files"\."storage_path" like/);
+    expect(params).toContain("http%");
   });
 });
