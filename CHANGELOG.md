@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.45.0](https://github.com/akhileshrangani4/teachanything/compare/v1.44.0...v1.45.0) (2026-12-30)
+
+
+### Features
+
+* **chat:** search documents by keyword when embeddings are unavailable ([#620](https://github.com/akhileshrangani4/teachanything/issues/620)) ([a258038](https://github.com/akhileshrangani4/teachanything/commit/a25803883399d2c2c2cb7b28880f325f29a2d66b))
+
 ## [1.44.0](https://github.com/akhileshrangani4/teachanything/compare/v1.43.2...v1.44.0) (2026-12-30)
 
 

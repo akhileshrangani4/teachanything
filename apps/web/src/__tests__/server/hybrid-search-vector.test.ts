@@ -93,4 +93,16 @@ describe("hybridSearch vector retriever", () => {
     expect(vector).toBeGreaterThan(setLocal);
     expect(commit).toBeGreaterThan(vector);
   });
+
+  it("runs only the full-text query when there is no query embedding", async () => {
+    const { db, log } = fakeDb([{ chunkId: "c1", similarity: 0.9 }]);
+    await hybridSearch({
+      db,
+      fileIds: ["f1"],
+      query: "photosynthesis",
+      queryEmbedding: null,
+      limit: 6,
+    });
+    expect(log).toEqual(["fts query"]);
+  });
 });

@@ -1,13 +1,39 @@
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { createOpenAI } from "@ai-sdk/openai";
-import { generateText, embed, streamText, type LanguageModel } from "ai";
+import {
+  APICallError,
+  generateText,
+  embed,
+  streamText,
+  type LanguageModel,
+} from "ai";
 import { logInfo } from "@teachanything/logger";
 import { EMBEDDING_MODEL, type SupportedModel } from "./models";
-import { isTransientError } from "./error-utils";
+import { isPermanentProviderError, isTransientError } from "./error-utils";
 
 // Re-export so consumers of @teachanything/ai/openrouter subpath still get these
 export { SUPPORTED_MODELS, type SupportedModel } from "./models";
 export { isTransientError } from "./error-utils";
+
+export interface EmbeddingOptions {
+  /** Attempts made here, each of which the AI SDK may retry itself. */
+  retries?: number;
+  /** Retries the AI SDK makes inside one attempt. Its default is 2. */
+  sdkRetries?: number;
+  abortSignal?: AbortSignal;
+}
+
+/**
+ * With the AI SDK's own retries off, the error is the raw `APICallError`. Its
+ * message often leaves out the status, so ask the error itself as well.
+ */
+function isRetryable(error: Error): boolean {
+  if (isPermanentProviderError(error.message)) return false;
+  return (
+    isTransientError(error.message) ||
+    (APICallError.isInstance(error) && error.isRetryable)
+  );
+}
 
 // OpenRouter client configuration
 export class OpenRouterClient {
@@ -125,7 +151,10 @@ export class OpenRouterClient {
    * Note: OpenRouter doesn't support embeddings, so this uses OpenAI directly
    * Includes retry logic for rate limit errors
    */
-  async generateEmbedding(text: string, retries = 3): Promise<number[]> {
+  async generateEmbedding(
+    text: string,
+    { retries = 3, sdkRetries, abortSignal }: EmbeddingOptions = {},
+  ): Promise<number[]> {
     if (!this.openaiClient) {
       throw new Error(
         "OpenAI API key required for embeddings. OpenRouter does not support embeddings. " +
@@ -142,12 +171,14 @@ export class OpenRouterClient {
         const { embedding } = await embed({
           model: embeddingModel,
           value: text,
+          maxRetries: sdkRetries,
+          abortSignal,
         });
         return embedding;
       } catch (error: unknown) {
         lastError = error instanceof Error ? error : new Error(String(error));
 
-        if (isTransientError(lastError.message) && attempt < retries - 1) {
+        if (isRetryable(lastError) && attempt < retries - 1) {
           // Exponential backoff: 1s, 2s, 4s
           const delay = Math.pow(2, attempt) * 1000;
           logInfo(`Transient error, retrying in ${delay}ms`, {
