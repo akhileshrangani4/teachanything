@@ -254,11 +254,16 @@ export const userFiles = pgTable(
           startedAt?: string;
           lastUpdatedAt?: string;
         };
+        // When a chat last queued this file for a reprocess (server/reprocess.ts).
+        reprocessQueuedAt?: string;
         // Set while a file that already worked is reprocessed: its previous
         // chunks stay searchable until the new ones replace them, and
         // `previous` (its old metadata) is restored if the run fails.
         reprocessing?: boolean;
         previous?: Record<string, unknown>;
+        // Chunks of a run that has not finished, numbered `from` and up. Search
+        // does not see them. Kept when a run stops, so the next one carries on.
+        staged?: { from: number; total: number; version: number };
         // Kept across failed runs, so repairs of one file stay capped.
         repair?: RepairRecord;
       }>()
