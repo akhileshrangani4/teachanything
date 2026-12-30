@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.46.2](https://github.com/akhileshrangani4/teachanything/compare/v1.46.1...v1.46.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **chat:** have the model write its answer as text, not through a tool ([#630](https://github.com/akhileshrangani4/teachanything/issues/630)) ([7f9e0d3](https://github.com/akhileshrangani4/teachanything/commit/7f9e0d300e7fbe17f500640ef3dbd9b3c811bbfe))
+
+
+### Documentation
+
+* add the copyright notice naming the two co-owners ([#627](https://github.com/akhileshrangani4/teachanything/issues/627)) ([1838af6](https://github.com/akhileshrangani4/teachanything/commit/1838af66a91c552b5474a1cb7bc818f431e82988))
+
 ## [1.46.1](https://github.com/akhileshrangani4/teachanything/compare/v1.46.0...v1.46.1) (2026-12-30)
 
 
