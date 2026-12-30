@@ -298,6 +298,18 @@ describe("sweepStaleFiles", () => {
     });
   });
 
+  it("keeps the repair attempts of a file it fails", async () => {
+    const repair = { attempts: 2, at: "2026-01-01T00:00:00.000Z" };
+    const { db, updates } = fakeDb([[upload({ metadata: { repair } })]]);
+    await sweepStaleFiles({ db, userId: freshUser(), now: NOW });
+    expect(updates).toEqual([
+      {
+        processingStatus: "failed",
+        metadata: { error: STALE_PROCESSING_ERROR, repair },
+      },
+    ]);
+  });
+
   it("fails a stuck pending file with the pending message", async () => {
     const { db, updates } = fakeDb([
       [

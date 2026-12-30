@@ -1,30 +1,45 @@
 import { db } from "@teachanything/db";
 import { userFiles } from "@teachanything/db/schema";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { logInfo, logError } from "@/lib/logger";
+import { restoreAfterFailedReprocess } from "./processing-version";
 
 export { CURRENT_PROCESSING_VERSION } from "./processing-version";
 
 /**
- * Mark a file failed and stop. Used by the paths that bail out mid-run without
- * throwing: the atomic guard has already flipped the row to `processing`, so
- * returning without a terminal status leaves it claimed forever -- a spinner the
- * owner cannot clear and that every QStash retry bounces off. The stale sweep
- * would eventually catch it, but only after 15 minutes and with a misleading
- * "stopped responding" message, so settle it here with the real reason.
+ * Settle a run that did not finish. The atomic guard has already flipped the row
+ * to `processing`, so it needs a terminal status: otherwise it stays claimed, and
+ * every QStash retry bounces off it, until the stale sweep times it out.
+ *
+ * `file` is the claimed row. One that was being reprocessed still has its old
+ * chunks and goes back to how it was (see `restoreAfterFailedReprocess`, also for
+ * `isFinal`). Any other file is marked `failed`.
  */
-export async function abandonProcessing(
-  fileId: string,
+export async function settleFailure(
+  file: Pick<typeof userFiles.$inferSelect, "id" | "metadata">,
   reason: string,
+  options: { isFinal?: boolean } = {},
 ): Promise<{ success: false; chunkCount: 0 }> {
   try {
-    await db
-      .update(userFiles)
-      .set({ processingStatus: "failed", metadata: { error: reason } })
-      .where(eq(userFiles.id, fileId));
+    if (file.metadata?.reprocessing) {
+      await restoreAfterFailedReprocess(db, [file.id], reason, options);
+      logInfo("Reprocess failed, kept the existing chunks", {
+        fileId: file.id,
+        reason,
+      });
+    } else {
+      await db
+        .update(userFiles)
+        .set({
+          processingStatus: "failed",
+          metadata: { error: reason, repair: file.metadata?.repair },
+        })
+        .where(eq(userFiles.id, file.id));
+    }
   } catch (statusError) {
-    logError(statusError, "Failed to mark abandoned file as failed", {
-      fileId,
+    // Never mask the error that stopped the run.
+    logError(statusError, "Failed to settle file after processing error", {
+      fileId: file.id,
     });
   }
   return { success: false, chunkCount: 0 };
@@ -70,7 +85,13 @@ export async function updateProgress(
         },
       },
     })
-    .where(eq(userFiles.id, fileId));
+    // Not once a retry or the stale sweep has taken the file off this run.
+    .where(
+      and(
+        eq(userFiles.id, fileId),
+        eq(userFiles.processingStatus, "processing"),
+      ),
+    );
 
   logInfo(`File processing progress: ${stage} ${percentage}%`, {
     fileId,

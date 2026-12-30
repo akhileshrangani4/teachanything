@@ -43,39 +43,57 @@ export const retryProcedure = protectedProcedure
         throw appError("BAD_REQUEST", "errors.files.retryNotAllowed");
       }
 
-      // Delete existing chunks before retry to prevent stale accumulation
-      await ctx.db
-        .delete(fileChunks)
-        .where(eq(fileChunks.fileId, input.fileId));
+      if (file.metadata?.reprocessing) {
+        // The file worked before this run, and its chunks are still in place.
+        // Put it back as it was and run again, so it stays searchable even if
+        // the new run fails too.
+        await ctx.db
+          .update(userFiles)
+          .set({
+            processingStatus: "completed",
+            metadata: file.metadata.previous ?? {},
+          })
+          .where(
+            and(
+              eq(userFiles.id, input.fileId),
+              eq(userFiles.processingStatus, "processing"),
+            ),
+          );
+      } else {
+        // Delete existing chunks before retry to prevent stale accumulation
+        await ctx.db
+          .delete(fileChunks)
+          .where(eq(fileChunks.fileId, input.fileId));
 
-      logInfo("Cleared existing chunks for file retry", {
-        fileId: input.fileId,
-        userId: ctx.session.user.id,
-      });
+        logInfo("Cleared existing chunks for file retry", {
+          fileId: input.fileId,
+          userId: ctx.session.user.id,
+        });
 
-      // Reset file status to pending and clear error metadata.
-      //
-      // The progress stamp matters: `userFiles` has no `updatedAt`, so the
-      // stale sweep dates a `pending` file from its last recorded activity,
-      // falling back to `createdAt`. Clearing metadata outright would leave a
-      // days-old upload looking like it had been queued days ago, and the
-      // `files.list` refetch this mutation triggers would sweep it straight
-      // back to `failed` before the job ever ran.
-      const queuedAt = new Date().toISOString();
-      await ctx.db
-        .update(userFiles)
-        .set({
-          processingStatus: "pending",
-          metadata: {
-            processingProgress: {
-              stage: "downloading",
-              percentage: 0,
-              startedAt: queuedAt,
-              lastUpdatedAt: queuedAt,
+        // Reset file status to pending and clear error metadata.
+        //
+        // The progress stamp matters: `userFiles` has no `updatedAt`, so the
+        // stale sweep dates a `pending` file from its last recorded activity,
+        // falling back to `createdAt`. Clearing metadata outright would leave a
+        // days-old upload looking like it had been queued days ago, and the
+        // `files.list` refetch this mutation triggers would sweep it straight
+        // back to `failed` before the job ever ran.
+        const queuedAt = new Date().toISOString();
+        await ctx.db
+          .update(userFiles)
+          .set({
+            processingStatus: "pending",
+            metadata: {
+              processingProgress: {
+                stage: "downloading",
+                percentage: 0,
+                startedAt: queuedAt,
+                lastUpdatedAt: queuedAt,
+              },
             },
-          },
-        })
-        .where(eq(userFiles.id, input.fileId));
+          })
+          .where(eq(userFiles.id, input.fileId));
+      }
 
       // Trigger processing again
       if (env.NODE_ENV === "development") {

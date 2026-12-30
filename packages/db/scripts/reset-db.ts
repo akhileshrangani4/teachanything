@@ -29,7 +29,6 @@
  *   2. Run: npm run db:migrate (to run migrations)
  *
  * Then:
- *   - Run: npm run db:setup-rls (to disable RLS on file tables)
  *   - Create admin user using create-admin.sql if needed
  */
 
@@ -101,10 +100,7 @@ async function resetDatabase() {
     console.log("   1. Run: npm run db:push (to recreate schema)");
     console.log("   OR");
     console.log("   2. Run: npm run db:migrate (to run migrations)");
-    console.log(
-      "\n   3. Then run: npm run db:setup-rls (to disable RLS on file tables)",
-    );
-    console.log("   4. Create admin user using create-admin.sql if needed");
+    console.log("\n   3. Create admin user using create-admin.sql if needed");
   } catch (error) {
     console.error("❌ Error resetting database:", error);
     process.exit(1);

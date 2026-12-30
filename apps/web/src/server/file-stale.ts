@@ -211,23 +211,43 @@ export async function sweepStaleFiles(params: {
       return;
     }
 
-    // Grouped by the message each status earns, and re-checked against the
-    // status in the WHERE clause so a file that started making progress between
-    // the read and the write is left alone.
-    // A reprocess of a file that already worked goes back to its previous
-    // chunks, which it never stopped serving, rather than to "failed".
-    const isReprocess = (file: (typeof stale)[number]) =>
-      file.metadata?.reprocessing === true;
+    // Every write below re-checks the status in the WHERE clause, so a file that
+    // moved on between the read and the write is left alone.
+
+    // A dead reprocess goes back to how the file was, not to `failed`: its
+    // previous chunks are still there and it never stopped serving them.
     await restoreAfterFailedReprocess(
       db,
-      stale.filter(isReprocess).map((file) => file.id),
-      staleFileError("processing"),
+      stale.filter((file) => file.metadata?.reprocessing).map(({ id }) => id),
+      STALE_PROCESSING_ERROR,
     );
+    const dead = stale.filter((file) => !file.metadata?.reprocessing);
 
+    // Losing the attempts would let the repair job retry a file forever.
+    for (const { id, processingStatus, metadata } of dead) {
+      if (!metadata?.repair) continue;
+      await db
+        .update(userFiles)
+        .set({
+          processingStatus: "failed",
+          metadata: {
+            error: staleFileError(processingStatus),
+            repair: metadata.repair,
+          },
+        })
+        .where(
+          and(
+            eq(userFiles.id, id),
+            eq(userFiles.processingStatus, processingStatus),
+          ),
+        );
+    }
+
+    // The rest, grouped by the message each status earns.
     for (const status of IN_PROGRESS_STATUSES) {
-      const ids = stale
+      const ids = dead
         .filter(
-          (file) => file.processingStatus === status && !isReprocess(file),
+          (file) => file.processingStatus === status && !file.metadata?.repair,
         )
         .map((file) => file.id);
       if (ids.length === 0) continue;

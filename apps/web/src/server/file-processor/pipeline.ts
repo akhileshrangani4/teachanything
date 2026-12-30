@@ -14,11 +14,10 @@ import {
   STORAGE_MISSING_ERROR,
 } from "@/lib/processing-error";
 import {
-  abandonProcessing,
+  settleFailure,
   updateProgress,
   CURRENT_PROCESSING_VERSION,
 } from "./file-status";
-import { restoreAfterFailedReprocess } from "./processing-version";
 import { downloadFileBuffer } from "./storage-download";
 import { embedChunksInBatches } from "./embedding";
 import { visionOptions } from "./vision-options";
@@ -58,70 +57,46 @@ export async function processFile(params: {
   fileId: string;
 }): Promise<{ success: boolean; chunkCount: number }> {
   const { fileId } = params;
-  let wasCompleted = false;
-  let scansRequired = true;
+  const startTime = new Date().toISOString();
+  logInfo("File processing started", { fileId });
+
+  // Atomic status guard: only proceed if not already processing (per D-04, D-05).
+  // A file that already worked is marked as reprocessing, judged on the row's
+  // old status in the same statement, and keeps its old metadata: its chunks
+  // stay searchable until the new ones replace them, and it is restored if
+  // the run fails. Outside the `try`, so a claim that fails changes nothing.
+  const progress = {
+    stage: "downloading",
+    percentage: 0,
+    startedAt: startTime,
+    lastUpdatedAt: startTime,
+  };
+  const [file] = await db
+    .update(userFiles)
+    .set({
+      processingStatus: "processing",
+      metadata: sql`jsonb_build_object('processingProgress', ${JSON.stringify(progress)}::jsonb)
+        || jsonb_strip_nulls(jsonb_build_object('repair', ${userFiles.metadata} -> 'repair'))
+        || CASE WHEN ${userFiles.processingStatus} = 'completed'
+          THEN jsonb_build_object('reprocessing', true, 'previous', coalesce(${userFiles.metadata}, '{}'::jsonb))
+          ELSE '{}'::jsonb END`,
+    })
+    .where(
+      and(
+        eq(userFiles.id, fileId),
+        ne(userFiles.processingStatus, "processing"),
+      ),
+    )
+    .returning();
+
+  if (!file) {
+    logInfo("File deleted or already being processed, skipping", { fileId });
+    return { success: false, chunkCount: 0 };
+  }
+  const scansRequired =
+    !file.metadata?.reprocessing || hadTranscribedScans(file.metadata.previous);
 
   try {
-    const startTime = new Date().toISOString();
-    logInfo("File processing started", { fileId });
-
-    // Atomic status guard: only proceed if not already processing (per D-04, D-05).
-    // A file that already worked is marked as reprocessing, judged on the row's
-    // old status in the same statement, and keeps its old metadata: its chunks
-    // stay searchable until the new ones replace them, and it is restored if
-    // the run fails.
-    const progress = {
-      stage: "downloading",
-      percentage: 0,
-      startedAt: startTime,
-      lastUpdatedAt: startTime,
-    };
-    const guardResult = await db
-      .update(userFiles)
-      .set({
-        processingStatus: "processing",
-        metadata: sql`jsonb_build_object('processingProgress', ${JSON.stringify(progress)}::jsonb)
-          || CASE WHEN ${userFiles.processingStatus} = 'completed'
-            THEN jsonb_build_object('reprocessing', true, 'previous', coalesce(${userFiles.metadata}, '{}'::jsonb))
-            ELSE '{}'::jsonb END`,
-      })
-      .where(
-        and(
-          eq(userFiles.id, fileId),
-          ne(userFiles.processingStatus, "processing"),
-        ),
-      )
-      .returning({ id: userFiles.id, metadata: userFiles.metadata });
-
-    if (guardResult.length === 0) {
-      // Another job is already processing this file -- exit early
-      logInfo("File already being processed by another job, skipping", {
-        fileId,
-      });
-      return { success: false, chunkCount: 0 };
-    }
-    const metadata = guardResult[0]!.metadata;
-    wasCompleted = metadata?.reprocessing === true;
-    scansRequired = !wasCompleted || hadTranscribedScans(metadata?.previous);
-
-    // Get file from database
-    const [file] = await db
-      .select()
-      .from(userFiles)
-      .where(eq(userFiles.id, fileId))
-      .limit(1);
-
-    if (!file) {
-      // File was deleted while job was queued - exit gracefully
-      logInfo("File not found (likely deleted), skipping processing", {
-        fileId,
-      });
-      return {
-        success: false,
-        chunkCount: 0,
-      };
-    }
-
     // Stage 1: Download file from storage (0-10%)
     await updateProgress(fileId, "downloading", 5);
 
@@ -130,11 +105,7 @@ export async function processFile(params: {
       storagePath: file.storagePath,
     });
     if (!downloaded.ok) {
-      if (wasCompleted) {
-        await restoreAfterFailedReprocess(db, [fileId], STORAGE_MISSING_ERROR);
-        return { success: false, chunkCount: 0 };
-      }
-      return abandonProcessing(fileId, STORAGE_MISSING_ERROR);
+      return settleFailure(file, STORAGE_MISSING_ERROR);
     }
     const buffer = downloaded.buffer;
 
@@ -198,11 +169,9 @@ export async function processFile(params: {
     await updateProgress(fileId, "storing", 95, chunks.length, chunks.length);
 
     // One transaction: search sees the old chunks or the new ones, never a
-    // file with none (or both). This also clears what a failed earlier
-    // attempt or a QStash retry left behind.
+    // file with none (or both). The file row goes first: its lock makes
+    // overlapping runs swap one at a time.
     await db.transaction(async (tx) => {
-      await tx.delete(fileChunks).where(eq(fileChunks.fileId, fileId));
-      await tx.insert(fileChunks).values(chunkRecords);
       await tx
         .update(userFiles)
         .set({
@@ -223,6 +192,8 @@ export async function processFile(params: {
           },
         })
         .where(eq(userFiles.id, fileId));
+      await tx.delete(fileChunks).where(eq(fileChunks.fileId, fileId));
+      await tx.insert(fileChunks).values(chunkRecords);
     });
 
     logInfo("File processing completed", {
@@ -237,66 +208,12 @@ export async function processFile(params: {
   } catch (error) {
     logError(error, "File processing failed", { fileId });
 
-    if (wasCompleted) {
-      // The chunk swap never committed, so the previous chunks are intact.
-      try {
-        await restoreAfterFailedReprocess(
-          db,
-          [fileId],
-          sanitizeProcessingError(error),
-          { isFinal: error instanceof VisionLimitError },
-        );
-      } catch (restoreError) {
-        logError(restoreError, "Failed to restore file after reprocess", {
-          fileId,
-        });
-      }
-      if (error instanceof VisionLimitError) {
-        return { success: false, chunkCount: 0 };
-      }
-      throw error;
-    }
-
-    // Clean up any orphaned chunks from partial processing (per D-02)
-    // Wrapped in its own try/catch so cleanup failure doesn't mask the original error (per D-03)
-    try {
-      await db.delete(fileChunks).where(eq(fileChunks.fileId, fileId));
-    } catch (cleanupError) {
-      logError(
-        cleanupError,
-        "Failed to clean up chunks after processing error",
-        {
-          fileId,
-        },
-      );
-    }
-
-    // Mark file as failed -- wrapped in try/catch so status update failure
-    // doesn't mask the original processing error
-    try {
-      await db
-        .update(userFiles)
-        .set({
-          processingStatus: "failed",
-          metadata: {
-            error: sanitizeProcessingError(error),
-          },
-        })
-        .where(eq(userFiles.id, fileId));
-    } catch (statusError) {
-      logError(
-        statusError,
-        "Failed to mark file as failed after processing error",
-        {
-          fileId,
-        },
-      );
-    }
-
+    const isFinal = error instanceof VisionLimitError;
+    const settled = await settleFailure(file, sanitizeProcessingError(error), {
+      isFinal,
+    });
     // Not retried; see VisionLimitError.
-    if (error instanceof VisionLimitError) {
-      return { success: false, chunkCount: 0 };
-    }
+    if (isFinal) return settled;
     throw error;
   }
 }

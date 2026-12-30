@@ -14,6 +14,14 @@ import {
 export const STORAGE_MISSING_ERROR =
   "The uploaded file could not be found in storage. Upload it again.";
 
+export const PROCESSING_TIMED_OUT_ERROR = "File processing timed out";
+
+export const AI_QUOTA_ERROR =
+  "The AI service is out of quota or its key was rejected, so this file could not be indexed. This is a platform issue, not a problem with your file.";
+
+export const AI_BUSY_ERROR =
+  "The AI service was busy or unavailable and did not recover after retrying. Try again in a few minutes.";
+
 /**
  * Turn an internal error into something the file owner can act on.
  *
@@ -35,7 +43,7 @@ export function sanitizeProcessingError(error: unknown): string {
   // below ("timed out", "no readable text") whose advice is wrong for images.
   const imageMessage = sanitizeImageError(msg);
   if (imageMessage) return imageMessage;
-  if (msg.includes("timed out")) return "File processing timed out";
+  if (msg.includes("timed out")) return PROCESSING_TIMED_OUT_ERROR;
   if (msg.includes("Unsupported file type")) return msg;
   if (msg.includes("no readable text")) {
     return (
@@ -92,10 +100,10 @@ export function sanitizeProcessingError(error: unknown): string {
   // that as "an internal error" is what made a billing problem look like a
   // platform bug. It cost hours of diagnosis twice.
   if (isPermanentProviderError(msg)) {
-    return "The AI service is out of quota or its key was rejected, so this file could not be indexed. This is a platform issue, not a problem with your file.";
+    return AI_QUOTA_ERROR;
   }
   if (isTransientError(msg)) {
-    return "The AI service was busy or unavailable and did not recover after retrying. Try again in a few minutes.";
+    return AI_BUSY_ERROR;
   }
   return "File processing failed due to an internal error";
 }

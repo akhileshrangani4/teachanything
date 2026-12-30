@@ -39,6 +39,7 @@ type Chunk = { content: string; pageNumber?: number };
  * the jest config resets those between tests.
  */
 let extract: () => Promise<{ chunks: Chunk[] }> = async () => ({ chunks: [] });
+let isStored = true;
 const publishFileProcessingJob = jest.fn(async () => ({ messageId: "m" }));
 
 jest.unstable_mockModule("@/lib/env", () => ({
@@ -55,7 +56,8 @@ jest.unstable_mockModule("@teachanything/ai", () => ({
   }),
 }));
 jest.unstable_mockModule("@/server/file-processor/storage-download", () => ({
-  downloadFileBuffer: async () => ({ ok: true, buffer: Buffer.from("%PDF") }),
+  downloadFileBuffer: async () =>
+    isStored ? { ok: true, buffer: Buffer.from("%PDF") } : { ok: false },
 }));
 jest.unstable_mockModule("@/server/file-processor/embedding", () => ({
   embedChunksInBatches: async ({ chunks }: { chunks: string[] }) =>
@@ -108,6 +110,7 @@ describeWithDatabase("reprocess flow (needs TEST_DATABASE_URL)", () => {
 
   beforeEach(() => {
     publishFileProcessingJob.mockClear();
+    isStored = true;
     extract = async () => ({
       chunks: [
         { content: "new page one", pageNumber: 1 },
@@ -261,6 +264,41 @@ describeWithDatabase("reprocess flow (needs TEST_DATABASE_URL)", () => {
       attempts: 1,
     });
     expect(restored.metadata?.reprocessError).toBeTruthy();
+  });
+
+  it("keeps the old chunks when saving the new ones fails", async () => {
+    const fileId = await oldFile();
+    // Postgres refuses a NUL byte, which fails the insert inside the swap.
+    extract = async () => ({ chunks: [{ content: "bad \u0000 text" }] });
+
+    await expect(processFile({ fileId })).rejects.toThrow();
+
+    expect((await row(fileId)).processingStatus).toBe("completed");
+    expect(await chunkContents(fileId)).toEqual(["old chunk"]);
+  });
+
+  it("keeps the old chunks when the original is gone from storage", async () => {
+    const fileId = await oldFile();
+    isStored = false;
+
+    await expect(processFile({ fileId })).resolves.toMatchObject({
+      success: false,
+    });
+
+    expect((await row(fileId)).processingStatus).toBe("completed");
+    expect(await chunkContents(fileId)).toEqual(["old chunk"]);
+  });
+
+  it("keeps a new file's repair attempts when it fails again", async () => {
+    const repair = { attempts: 2, at: "2026-01-01T00:00:00.000Z" };
+    const fileId = await file("pending", { repair });
+    extract = async () => {
+      throw new Error("embedding outage");
+    };
+
+    await expect(processFile({ fileId })).rejects.toThrow();
+
+    expect((await row(fileId)).metadata?.repair).toEqual(repair);
   });
 
   it("retries a failed reprocess after the back-off, up to the cap", async () => {

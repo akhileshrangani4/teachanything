@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.44.0](https://github.com/akhileshrangani4/teachanything/compare/v1.43.2...v1.44.0) (2026-12-30)
+
+
+### Features
+
+* **files:** bring lost files and pages back automatically ([#618](https://github.com/akhileshrangani4/teachanything/issues/618)) ([9350bda](https://github.com/akhileshrangani4/teachanything/commit/9350bda9160fb8e6cf3ad702db023c9289202e7c))
+
+
+### Bug Fixes
+
+* **crawler:** stop chat from emptying crawled pages, and let a re-crawl refill them ([#615](https://github.com/akhileshrangani4/teachanything/issues/615)) ([984e8aa](https://github.com/akhileshrangani4/teachanything/commit/984e8aa0537fba36e511db3cf42967a9456c6383))
+* **files:** keep a file searchable while and after it is reprocessed ([#617](https://github.com/akhileshrangani4/teachanything/issues/617)) ([9a2ba4d](https://github.com/akhileshrangani4/teachanything/commit/9a2ba4d051b9a8af36bd20cf428280720ee4c093))
+
+## [1.43.2](https://github.com/akhileshrangani4/teachanything/compare/v1.43.1...v1.43.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **db:** enable row level security on every table ([#612](https://github.com/akhileshrangani4/teachanything/issues/612)) ([a2d0bcc](https://github.com/akhileshrangani4/teachanything/commit/a2d0bcc8fddcfb3bcb6ed80bdf188c1ea1965336))
+
 ## [1.43.1](https://github.com/akhileshrangani4/teachanything/compare/v1.43.0...v1.43.1) (2026-12-06)
 
 

@@ -23,31 +23,12 @@ npm run db:setup-extensions
 
 ---
 
-### 2. RLS Setup (`scripts/setup-rls-policies.sql` + `scripts/setup-rls-policies.ts`)
+### 2. Row-Level Security
 
-**Purpose**: Disable Row-Level Security on file-related tables
-
-**What it does**:
-
-- Drops existing policies on `user_files` table
-- Disables RLS on:
-  - `user_files` (centralized file storage)
-  - `file_chunks` (file chunks with embeddings)
-  - `chatbot_file_associations` (chatbot-file relationships)
-
-**Why disable RLS?**
-
-- We use Better Auth (not Supabase Auth) with direct PostgreSQL connections
-- Authorization is enforced at application layer (tRPC) by checking `ctx.session.user.id`
-- Simpler and more appropriate for our architecture
-
-**Usage**:
-
-```bash
-npm run db:setup-rls
-```
-
-**Important**: Run this AFTER running migrations (`npm run db:push`)
+Migrations enable RLS on every table with no policies, which blocks Supabase's
+public REST API. The app connects as the table owner, so RLS does not affect
+it. `src/__tests__/rls.test.ts` fails if a table in `schema.ts` is missing
+`.enableRLS()`.
 
 ---
 
@@ -81,11 +62,6 @@ For a fresh database setup:
    npm run db:push
    ```
 
-2. **Disable RLS on file tables**:
-   ```bash
-   npm run db:setup-rls
-   ```
-
 That's it! The database is now ready.
 
 ---
@@ -97,8 +73,6 @@ packages/db/
 ├── scripts/
 │   ├── setup-extensions.sql      # SQL for enabling extensions
 │   ├── setup-extensions.ts       # TypeScript script to run SQL
-│   ├── setup-rls-policies.sql    # SQL for RLS setup
-│   ├── setup-rls-policies.ts     # TypeScript script to run SQL
 │   ├── create-admin.sql          # SQL for creating admin user
 │   └── reset-db.ts               # TypeScript script to reset database
 └── package.json                  # npm scripts
@@ -147,8 +121,7 @@ npm run db:reset
 **After running**:
 
 1. Run: `npm run db:push` (to recreate schema)
-2. Run: `npm run db:setup-rls` (to disable RLS)
-3. Create admin user if needed
+2. Create admin user if needed
 
 ---
 

@@ -85,6 +85,13 @@ export interface CrawledPageMetadata {
   contentType?: string;
   wordCount?: number;
   error?: string;
+  repair?: RepairRecord;
+}
+
+/** Automatic attempts to bring lost text back (see server/repair-files.ts). */
+export interface RepairRecord {
+  attempts: number;
+  at: string; // ISO time of the last one
 }
 
 // Better Auth: Users table
@@ -114,7 +121,7 @@ export const user = pgTable("user", {
   role: userRoleEnum("role").default("user").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}).enableRLS();
 
 // Better Auth: Sessions table
 export const session = pgTable("session", {
@@ -128,7 +135,7 @@ export const session = pgTable("session", {
   userAgent: text("user_agent"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}).enableRLS();
 
 // Better Auth: Accounts table (for OAuth providers, but we're using email/password)
 export const account = pgTable("account", {
@@ -153,7 +160,7 @@ export const account = pgTable("account", {
   password: text("password"), // For email/password
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}).enableRLS();
 
 // Better Auth: Verification table
 export const verification = pgTable("verification", {
@@ -163,7 +170,7 @@ export const verification = pgTable("verification", {
   expiresAt: timestamp("expires_at").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}).enableRLS();
 
 // Approved domains table
 export const approvedDomains = pgTable("approved_domains", {
@@ -171,7 +178,7 @@ export const approvedDomains = pgTable("approved_domains", {
   domain: text("domain").notNull().unique(),
   createdBy: text("created_by").references(() => user.id),
   createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+}).enableRLS();
 
 // Chatbots table
 export const chatbots = pgTable("chatbots", {
@@ -214,7 +221,7 @@ export const chatbots = pgTable("chatbots", {
     }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}).enableRLS();
 
 // User files table (centralized file storage)
 export const userFiles = pgTable(
@@ -265,6 +272,8 @@ export const userFiles = pgTable(
         // Failed reprocess attempts toward `version`, the last one `at` (ISO
         // time). The lazy reprocess retries after a back-off, up to a cap.
         reprocessFailure?: { version: number; attempts: number; at: string };
+        // Kept across failed runs, so repairs of one file stay capped.
+        repair?: RepairRecord;
       }>()
       .default({}),
     createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -275,7 +284,7 @@ export const userFiles = pgTable(
     // by Sep 2026). Flagged by the Supabase unindexed-foreign-key lint.
     index("user_files_user_id_idx").on(table.userId),
   ],
-);
+).enableRLS();
 
 // Junction table: Associates files with chatbots (many-to-many)
 export const chatbotFileAssociations = pgTable(
@@ -302,7 +311,7 @@ export const chatbotFileAssociations = pgTable(
     // chatbotId-leading and can't serve fileId-only predicates.
     index("chatbot_file_associations_file_id_idx").on(table.fileId),
   ],
-);
+).enableRLS();
 
 // File chunks table for RAG
 export const fileChunks = pgTable(
@@ -337,7 +346,7 @@ export const fileChunks = pgTable(
       table.chunkIndex,
     ),
   ],
-);
+).enableRLS();
 
 // Conversations table
 export const conversations = pgTable(
@@ -365,7 +374,7 @@ export const conversations = pgTable(
       table.createdAt,
     ),
   ],
-);
+).enableRLS();
 
 // Messages table
 export const messages = pgTable(
@@ -426,7 +435,7 @@ export const messages = pgTable(
       sql`${table.content} gin_trgm_ops`,
     ),
   ],
-);
+).enableRLS();
 
 // Student study-tool responses (quiz answers now; flashcards / test / mindmap
 // later). One append-only row per completed attempt. General across study-tool
@@ -465,7 +474,7 @@ export const studyToolResponses = pgTable(
       table.attempt,
     ),
   ],
-);
+).enableRLS();
 
 export const messageRatingEnum = pgEnum("message_rating", ["up", "down"]);
 
@@ -500,7 +509,7 @@ export const messageRatings = pgTable(
       table.updatedAt,
     ),
   ],
-);
+).enableRLS();
 
 // Analytics table
 export const analytics = pgTable(
@@ -548,7 +557,7 @@ export const analytics = pgTable(
       sql`(${table.eventData}->>'ragUsed')`,
     ),
   ],
-);
+).enableRLS();
 
 // Email delivery tracking table
 export const emailDeliveries = pgTable(
@@ -578,7 +587,7 @@ export const emailDeliveries = pgTable(
       table.createdAt,
     ),
   ],
-);
+).enableRLS();
 
 export const crawlSources = pgTable(
   "crawl_sources",
@@ -600,7 +609,7 @@ export const crawlSources = pgTable(
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },
   (table) => [index("idx_crawl_sources_user_id").on(table.userId)],
-);
+).enableRLS();
 
 export const crawledPages = pgTable(
   "crawled_pages",
@@ -635,7 +644,7 @@ export const crawledPages = pgTable(
     // the index small since pending pages have no userFileId.
     index("idx_crawled_pages_user_file_id").on(table.userFileId),
   ],
-);
+).enableRLS();
 
 // Junction table: Associates web sources (crawl sources) with chatbots (many-to-many)
 export const chatbotCrawlSourceAssociations = pgTable(
@@ -663,7 +672,7 @@ export const chatbotCrawlSourceAssociations = pgTable(
       table.crawlSourceId,
     ),
   ],
-);
+).enableRLS();
 
 export const userRelations = relations(user, ({ many }) => ({
   chatbots: many(chatbots),

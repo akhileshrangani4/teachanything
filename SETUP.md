@@ -165,23 +165,12 @@ This will automatically:
 1. Enable required extensions (pgvector)
 2. Push the database schema
 
-#### Setup Row-Level Security (RLS) Policies
+#### Row-Level Security (RLS)
 
-**Important**: After running migrations, you must set up RLS for file-related tables (`user_files`, `file_chunks`, `chatbot_file_associations`) to allow file operations.
-
-Run the RLS setup script:
-
-```bash
-npm run db:setup-rls
-```
-
-Or manually run the SQL script in Supabase SQL Editor:
-
-```sql
--- See packages/db/scripts/setup-rls-policies.sql
-```
-
-This disables RLS on file-related tables since authorization is handled at the application layer (tRPC).
+Migrations enable RLS on every table, with no policies. This blocks Supabase's
+public REST API (reachable with the anon key), while the app, which connects as
+the table owner, is unaffected. Authorization is handled in tRPC. Do not
+disable RLS on any table.
 
 #### Create First Admin User
 
@@ -440,7 +429,6 @@ Chatbots can ingest websites directly via the built-in web crawler — add a roo
 
 - [ ] pgvector enabled (auto-runs with `npm run db:push`)
 - [ ] Migrations successful (`npm run db:push`)
-- [ ] RLS disabled on file tables (`npm run db:setup-rls`)
 - [ ] Admin user created (using `create-admin.sql`)
 - [ ] Storage bucket created (`chatbot-files`, Private)
 
@@ -508,15 +496,9 @@ git push origin main
    npm run db:push
    ```
 
-2. Setup RLS for file tables:
+2. Create admin user(s) using `packages/db/scripts/create-admin.sql`
 
-   ```bash
-   npm run db:setup-rls
-   ```
-
-3. Create admin user(s) using `packages/db/scripts/create-admin.sql`
-
-4. Create Storage bucket: `chatbot-files` (Private)
+3. Create Storage bucket: `chatbot-files` (Private)
 
 ### 5. Configure Domains
 
@@ -546,7 +528,6 @@ In Vercel:
 1. Check `DATABASE_URL` is set correctly
 2. Run `npm run db:setup-extensions` to enable pgvector
 3. Verify database is accessible
-4. Check that RLS is disabled: `npm run db:setup-rls`
 
 ### File Upload Fails
 
@@ -555,9 +536,8 @@ In Vercel:
 
 1. Verify Storage bucket exists: `chatbot-files` (Private)
 2. Check `SUPABASE_SERVICE_ROLE_KEY` is set correctly
-3. Ensure RLS is disabled: `npm run db:setup-rls`
-4. Verify QStash credentials for async processing
-5. Check Storage RLS policies allow service_role access
+3. Verify QStash credentials for async processing
+4. Check Storage RLS policies allow service_role access
 
 ### AI Chat Not Working
 
@@ -596,7 +576,6 @@ npm run build
 npm run db:push           # Push schema (auto-runs extensions setup)
 npm run db:generate       # Generate migrations
 npm run db:setup-extensions  # Enable PostgreSQL extensions (pgvector)
-npm run db:setup-rls      # Disable RLS on file tables (run after migrations)
 npm run db:studio         # Open Drizzle Studio
 
 # Infrastructure
