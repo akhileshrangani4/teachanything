@@ -63,8 +63,8 @@ type StreamChatParams = {
  * model can render study tools (`showQuiz`) client-side.
  *
  * Behavior preserved from the pre-AI-SDK tRPC implementation:
- * - Agentic retrieval path (#357): retrieval tools + grounding rule + the
- *   `done` tool, with the empty-response fallback to a static (no-tools) turn.
+ * - Agentic retrieval path (#357): retrieval tools + grounding rule,
+ *   with the empty-response fallback to a static (no-tools) turn.
  * - Study tools are always available on tool-capable models, even with zero
  *   files; retrieval tools require files + a healthy RAG pipeline.
  * - Retrieval tool RESULTS never reach the browser (privacy) and are stripped

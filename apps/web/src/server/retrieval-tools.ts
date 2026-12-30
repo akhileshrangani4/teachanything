@@ -329,16 +329,6 @@ export function createRetrievalTools(ctx: RetrievalToolContext) {
         };
       },
     }),
-
-    done: tool({
-      description:
-        "Call this with your final answer once you have gathered enough evidence. Cite the file and page for each claim.",
-      inputSchema: z.object({
-        answer: z.string(),
-        sources: z.array(z.string()).optional(),
-      }),
-      // No execute: invoking `done` stops the loop (hasToolCall('done')).
-    }),
   };
 
   return { tools, sources, passages };
