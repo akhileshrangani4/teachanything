@@ -3,7 +3,7 @@
  *
  * `@types/pdf-parse` declares only the package root, but the root is exactly
  * what must not be imported: its `!module.parent` debug block crashes under ESM
- * (see the note in `RAGService.extractPDF`). `lib/pdf-parse.js` is the parser
+ * (see the note in `pdf-text.ts`). `lib/pdf-parse.js` is the parser
  * the root re-exports, so it takes the same arguments and returns the same
  * shape -- borrow the root's declaration rather than restating it.
  *

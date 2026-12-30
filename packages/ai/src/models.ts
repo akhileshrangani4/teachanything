@@ -64,6 +64,19 @@ export const EMBEDDING_MODEL = {
   maxInputTokens: 8191,
 } as const;
 
+/**
+ * Vision model that reads scanned PDF pages and describes diagrams and
+ * pictures in uploaded files (see vision.ts). Kept out of MODEL_REGISTRY: it is
+ * not a chat model and must not appear in the chatbot model picker.
+ *
+ * Chosen Dec 2026 by measured cost and accuracy on a scanned page and a
+ * diagram: about $0.002 per page, full text recall, exact diagram labels.
+ * Older Flash-Lite versions were cheaper but described diagrams only in
+ * general terms; OpenAI's nano/mini models summarized pages instead of
+ * transcribing them.
+ */
+export const VISION_MODEL = "google/gemini-3.5-flash-lite";
+
 /** Union of all valid model IDs, derived from MODEL_REGISTRY keys. */
 export type SupportedModel = keyof typeof MODEL_REGISTRY;
 

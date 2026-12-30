@@ -284,22 +284,18 @@ describe("sweepStaleFiles", () => {
     ]);
   });
 
-  it("puts a dead reprocess back as it was instead of failing it", async () => {
-    const previous = { processingVersion: 1, chunkCount: 4 };
+  it("puts a dead reprocess back on its previous chunks instead of failing it", async () => {
     const { db, updates } = fakeDb([
-      [
-        upload({ metadata: { reprocessing: true, previous } }),
-        upload({ id: "f2" }),
-      ],
+      [upload({ metadata: { reprocessing: true } }), upload({ id: "f2" })],
     ]);
     await sweepStaleFiles({ db, userId: freshUser(), now: NOW });
-    expect(updates).toEqual([
-      { processingStatus: "completed", metadata: previous },
-      {
-        processingStatus: "failed",
-        metadata: { error: STALE_PROCESSING_ERROR },
-      },
-    ]);
+
+    expect(updates).toHaveLength(2);
+    expect(updates[0]!.processingStatus).toBe("completed");
+    expect(updates[1]).toEqual({
+      processingStatus: "failed",
+      metadata: { error: STALE_PROCESSING_ERROR },
+    });
   });
 
   it("keeps the repair attempts of a file it fails", async () => {
@@ -316,16 +312,9 @@ describe("sweepStaleFiles", () => {
 
   it("keeps the chunks a dead run had saved, so the next one carries on", async () => {
     const staged = { from: 4, total: 900, version: 2 };
-    const previous = { processingVersion: 1, chunkCount: 4 };
-    const { db, updates } = fakeDb([
-      [
-        upload({ metadata: { reprocessing: true, previous, staged } }),
-        upload({ id: "f2", metadata: { staged } }),
-      ],
-    ]);
+    const { db, updates } = fakeDb([[upload({ metadata: { staged } })]]);
     await sweepStaleFiles({ db, userId: freshUser(), now: NOW });
     expect(updates).toEqual([
-      { processingStatus: "completed", metadata: { ...previous, staged } },
       {
         processingStatus: "failed",
         metadata: { error: STALE_PROCESSING_ERROR, staged },

@@ -9,7 +9,7 @@ import {
 } from "@/lib/constants/rate-limits";
 
 // Conditionally create Redis client and rate limiters
-const redis = isServiceAvailable("redis")
+export const redis = isServiceAvailable("redis")
   ? new Redis({
       url: env.UPSTASH_REDIS_REST_URL!,
       token: env.UPSTASH_REDIS_REST_TOKEN!,

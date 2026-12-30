@@ -17,6 +17,7 @@ import {
   afterEach,
   afterAll,
 } from "@jest/globals";
+import type { VisualRecord } from "@teachanything/db/schema";
 
 // eslint-disable-next-line turbo/no-undeclared-env-vars
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -35,8 +36,12 @@ let queued: string[];
 let embeddedTexts: string[];
 /** Runs before a batch is embedded; throw to fail it. */
 let onBatch: () => Promise<void>;
-const mockExtract =
-  jest.fn<() => Promise<Array<{ content: string; pageNumber: number }>>>();
+const mockExtract = jest.fn<
+  () => Promise<{
+    chunks: Array<{ content: string; pageNumber: number }>;
+    visual?: VisualRecord;
+  }>
+>();
 
 jest.unstable_mockModule("@/lib/env", () => ({
   env: { NODE_ENV: "production" },
@@ -56,7 +61,12 @@ jest.unstable_mockModule("@/server/qstash", () => ({
 jest.unstable_mockModule("@/server/file-processor/storage-download", () => ({
   downloadFileBuffer: async () => ({ ok: true, buffer: Buffer.from("pdf") }),
 }));
+jest.unstable_mockModule("@/server/file-processor/vision-options", () => ({
+  visionOptions: () => ({}),
+}));
 jest.unstable_mockModule("@teachanything/ai", () => ({
+  VISION_DEADLINE_MS: 1_000,
+  VisionLimitError: class extends Error {},
   createOpenRouterClient: () => ({ generateEmbedding: async () => VECTOR }),
   createRAGService: () => ({
     extractAndChunk: mockExtract,
@@ -70,11 +80,13 @@ jest.unstable_mockModule("@teachanything/ai", () => ({
   }),
 }));
 
-const { asc, eq, like } = await import("drizzle-orm");
+const { asc, eq, like, sql } = await import("drizzle-orm");
 const { user, userFiles, fileChunks } =
   await import("@teachanything/db/schema");
 const { db } = await import("@teachanything/db");
-const { processFile } = await import("@/server/file-processor");
+const { processFile, CURRENT_PROCESSING_VERSION } =
+  await import("@/server/file-processor");
+const { updateProgress } = await import("@/server/file-processor/file-status");
 const { hybridSearch } = await import("@/server/hybrid-search");
 const { createRetrievalTools } = await import("@/server/retrieval-tools");
 const { sweepStaleFiles, STALE_PROCESSING_ERROR } =
@@ -86,6 +98,13 @@ let fileId = "";
 const describeWithDatabase = TEST_DATABASE_URL ? describe : describe.skip;
 
 const newTexts = Array.from({ length: TOTAL }, (_, i) => `new passage ${i}`);
+
+function extracted(texts: string[], visual?: VisualRecord) {
+  return {
+    chunks: texts.map((content) => ({ content, pageNumber: 1 })),
+    visual,
+  };
+}
 
 async function upload(values: Partial<typeof userFiles.$inferInsert> = {}) {
   const [row] = await db
@@ -160,6 +179,19 @@ async function readPage(pageNumber: number): Promise<string> {
   return page.text;
 }
 
+/** Until another connection waits for a row this test has locked. */
+async function waitUntilBlocked(): Promise<void> {
+  for (let tries = 0; tries < 100; tries++) {
+    const waiting = await db.execute(
+      sql`select 1 from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`,
+    );
+    if (Array.from(waiting as Iterable<unknown>).length > 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("Nothing waited for the locked row");
+}
+
 async function removeOwners(): Promise<void> {
   await db.delete(user).where(like(user.id, "large-file-db-test-%"));
 }
@@ -171,11 +203,7 @@ describeWithDatabase("a large file (needs TEST_DATABASE_URL)", () => {
     queued = [];
     embeddedTexts = [];
     onBatch = async () => {};
-    mockExtract
-      .mockReset()
-      .mockResolvedValue(
-        newTexts.map((content) => ({ content, pageNumber: 1 })),
-      );
+    mockExtract.mockReset().mockResolvedValue(extracted(newTexts));
     await removeOwners();
     ownerId = `large-file-db-test-${++ownerCount}`;
     await db.insert(user).values({
@@ -208,7 +236,10 @@ describeWithDatabase("a large file (needs TEST_DATABASE_URL)", () => {
     const file = await getFile();
     expect(file).toMatchObject({
       processingStatus: "completed",
-      metadata: { processingVersion: 2, chunkCount: TOTAL },
+      metadata: {
+        processingVersion: CURRENT_PROCESSING_VERSION,
+        chunkCount: TOTAL,
+      },
     });
     expect(file.metadata).not.toHaveProperty("staged");
     expect(await storedTexts()).toEqual(newTexts);
@@ -315,11 +346,50 @@ describeWithDatabase("a large file (needs TEST_DATABASE_URL)", () => {
     expect(queued).toEqual([]);
   });
 
+  it("still knows which scans it transcribed when a later job finishes it", async () => {
+    const visual = {
+      model: "vision",
+      scannedPages: 12,
+      figures: 3,
+      skipped: 0,
+      costUsd: 0.03,
+    };
+    mockExtract.mockResolvedValue(extracted(newTexts, visual));
+    await uploadWithOldChunks();
+
+    await processFile({ fileId });
+    await processFile({ fileId });
+
+    const { metadata } = await getFile();
+    expect(metadata).toMatchObject({ chunkCount: TOTAL, visual });
+    expect(metadata).not.toHaveProperty("staged");
+  });
+
+  it("keeps its saved chunks when progress is reported while they are saved", async () => {
+    const staged = { from: 0, total: TOTAL, version: 3 };
+    await upload({ processingStatus: "processing" });
+    let report: Promise<void> | undefined;
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(userFiles)
+        .set({ metadata: { staged } })
+        .where(eq(userFiles.id, fileId));
+      // The vision step does not wait for its reports, so one can start here.
+      report = updateProgress(fileId, "extracting", 20);
+      await waitUntilBlocked();
+    });
+    await report;
+
+    expect((await getFile()).metadata).toMatchObject({
+      staged,
+      processingProgress: { stage: "extracting", percentage: 20 },
+    });
+  });
+
   it("stores more chunks than fit in one insert", async () => {
     const many = Array.from({ length: 510 }, (_, i) => `passage ${i}`);
-    mockExtract.mockResolvedValue(
-      many.map((content) => ({ content, pageNumber: 1 })),
-    );
+    mockExtract.mockResolvedValue(extracted(many));
     await upload();
 
     for (let run = 0; run < 6; run++) await processFile({ fileId });

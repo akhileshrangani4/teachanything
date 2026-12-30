@@ -44,10 +44,12 @@ export async function findResumable(
 export async function stageChunks(params: {
   fileId: string;
   chunks: NewChunk[];
+  /** What the vision step did, kept for the run that completes the file. */
+  visual?: StagedChunks["visual"];
   /** The file already works, so its current chunks must stay. */
   keepsCurrent: boolean;
 }): Promise<StagedChunks | null> {
-  const { fileId, chunks, keepsCurrent } = params;
+  const { fileId, chunks, visual, keepsCurrent } = params;
   if (chunks.length === 0) throw new Error("No chunks to store");
 
   return db.transaction(async (tx) => {
@@ -61,6 +63,7 @@ export async function stageChunks(params: {
       from,
       total: chunks.length,
       version: CURRENT_PROCESSING_VERSION,
+      ...(visual && { visual }),
     };
 
     await tx

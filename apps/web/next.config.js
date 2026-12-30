@@ -60,11 +60,16 @@ const nextConfig = {
   // tesseract.js (image OCR) starts a worker thread from a script path computed
   // from its own __dirname, and @tesseract.js-data/eng reports its model
   // directory the same way; bundled, both paths point at the wrong place.
+  // pdfjs-dist (rendering PDF pages for the vision step) loads its worker,
+  // fonts and wasm decoders by path and draws through @napi-rs/canvas, a native
+  // addon that cannot be bundled at all.
   serverExternalPackages: [
     "pdf-parse",
     "officeparser",
     "tesseract.js",
     "@tesseract.js-data/eng",
+    "pdfjs-dist",
+    "@napi-rs/canvas",
   ],
   output: "standalone",
   headers: securityHeaders,
@@ -92,6 +97,17 @@ const nextConfig = {
       "../../node_modules/wasm-feature-detect/**/*",
       "../../node_modules/zlibjs/**/*",
       "../../node_modules/bmp-js/**/*",
+      // pdf.js in Node runs its worker in-process by importing this file by
+      // computed path, and reads fonts and wasm decoders (scans are often
+      // JBIG2 or JPEG 2000) from disk; pdf-pages.ts points it at these.
+      "../../node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
+      "../../node_modules/pdfjs-dist/standard_fonts/*",
+      "../../node_modules/pdfjs-dist/wasm/*",
+      // pdf.js loads the canvas addon with a require it builds at runtime,
+      // which tracing cannot follow. Its prebuilt binary is a separate package
+      // chosen by platform; Vercel functions run x64 glibc Linux.
+      "../../node_modules/@napi-rs/canvas/**/*",
+      "../../node_modules/@napi-rs/canvas-linux-x64-gnu/**/*",
     ],
   },
   // The docs have no landing page; send /docs straight into the first guide

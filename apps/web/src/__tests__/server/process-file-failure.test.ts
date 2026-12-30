@@ -4,8 +4,9 @@
  * Every chat can reprocess a file that already works. These pin down that a
  * reprocess which fails, for example because the embedding provider is out of
  * credit, leaves the file exactly as searchable as it was, and that a file too
- * large for one job is handed to the next. The SQL behind the saved chunks is
- * covered by process-large-file-database.test.ts.
+ * large for one job is handed to the next. The SQL behind the saved chunks and
+ * the restore is covered by process-large-file-database.test.ts and
+ * reprocess-database.test.ts.
  */
 import { jest, describe, it, expect, beforeEach } from "@jest/globals";
 
@@ -25,13 +26,13 @@ function query(effect: () => Row[]) {
     then: (resolve: never, reject: never) =>
       (result ??= (async () => effect())()).then(resolve, reject),
   };
-  for (const method of ["where", "limit", "returning"]) {
+  for (const method of ["where", "limit", "for", "returning"]) {
     builder[method] = () => builder;
   }
   return builder;
 }
 
-const db = {
+const db: Record<string, unknown> = {
   select: () => ({ from: () => query(() => [{ ...file }]) }),
   update: () => ({
     set: (values: Row) =>
@@ -40,11 +41,12 @@ const db = {
         return [{ id: file.id }];
       }),
   }),
+  transaction: (run: (tx: unknown) => Promise<unknown>) => run(db),
 };
 
-const STAGED = { from: 1, total: 100, version: 2 };
+const STAGED = { from: 1, total: 100, version: 3 };
 type Staged = typeof STAGED;
-type NewChunks = { chunks: Row[] };
+type NewChunks = { chunks: Row[]; visual?: Row };
 
 const mockDownload =
   jest.fn<() => Promise<{ ok: true; buffer: Buffer } | { ok: false }>>();
@@ -55,6 +57,17 @@ const mockFindResumable =
   jest.fn<(fileId: string, staged?: Staged) => Promise<Staged | null>>();
 const mockPublish = jest.fn<(id: string, metadata: Row) => Promise<boolean>>();
 const mockQueue = jest.fn<(job: Row) => Promise<void>>();
+type Extracted = { chunks: Row[]; visual?: Row };
+const mockExtract =
+  jest.fn<(buffer: Buffer, type: string, options: Row) => Promise<Extracted>>();
+const mockRestore =
+  jest.fn<
+    (db: unknown, ids: string[], reason: string, options?: Row) => Promise<void>
+  >();
+
+class VisionLimitError extends Error {
+  override name = "VisionLimitError";
+}
 
 jest.unstable_mockModule("@teachanything/db", () => ({ db }));
 jest.unstable_mockModule("@/lib/env", () => ({ env: {} }));
@@ -76,10 +89,19 @@ jest.unstable_mockModule("@/server/file-processor/staged-chunks", () => ({
 jest.unstable_mockModule("@/server/qstash", () => ({
   publishFileProcessingJob: mockQueue,
 }));
+jest.unstable_mockModule("@/server/file-processor/processing-version", () => ({
+  CURRENT_PROCESSING_VERSION: 3,
+  restoreAfterFailedReprocess: mockRestore,
+}));
+jest.unstable_mockModule("@/server/file-processor/vision-options", () => ({
+  visionOptions: (_fileId: string, _userId: string, options: Row) => options,
+}));
 jest.unstable_mockModule("@teachanything/ai", () => ({
+  VISION_DEADLINE_MS: 1_000,
+  VisionLimitError,
   createOpenRouterClient: () => ({}),
   createRAGService: () => ({
-    extractAndChunk: async () => [{ content: "new text", pageNumber: 3 }],
+    extractAndChunk: mockExtract,
     countTokens: async () => 2,
   }),
 }));
@@ -105,6 +127,17 @@ beforeEach(() => {
   mockDownload.mockReset().mockResolvedValue({
     ok: true,
     buffer: Buffer.from("pdf"),
+  });
+  mockExtract.mockReset().mockResolvedValue({
+    chunks: [{ content: "new text", pageNumber: 3 }],
+  });
+  mockRestore.mockReset().mockImplementation(async () => {
+    const { previous, staged } = file.metadata as Row;
+    file = {
+      ...file,
+      processingStatus: "completed",
+      metadata: { ...(previous as Row), staged },
+    };
   });
   let saved: Row[] = [];
   mockStage.mockReset().mockImplementation(async (params) => {
@@ -143,7 +176,7 @@ describe("reprocessing a file that already works", () => {
     );
     expect(mockQueue).not.toHaveBeenCalled();
     expect(file.processingStatus).toBe("completed");
-    expect(file.metadata).toMatchObject({ processingVersion: 2 });
+    expect(file.metadata).toMatchObject({ processingVersion: 3 });
     expect(chunks).toEqual([
       expect.objectContaining({
         content: "new text",
@@ -197,6 +230,49 @@ describe("reprocessing a file that already works", () => {
       chunkCount: 0,
     });
 
+    expectFileUnchanged();
+  });
+});
+
+describe("the vision step", () => {
+  const visual = { model: "m", scannedPages: 4, figures: 1, skipped: 0 };
+
+  it.each([
+    ["a new upload", "pending", {}, true],
+    ["a file with no scans transcribed yet", "completed", {}, false],
+    ["a file with transcribed scans to lose", "completed", { visual }, true],
+  ])(
+    "for %s, decides whether an unread scan fails the run",
+    async (_what, processingStatus, metadata, scansRequired) => {
+      file = { ...file, processingStatus, metadata };
+
+      await processFile({ fileId: "file-1" });
+
+      expect(mockExtract.mock.calls[0]![2]).toEqual({
+        vision: { scansRequired },
+      });
+    },
+  );
+
+  it("hands what it read to the saved chunks", async () => {
+    mockExtract.mockResolvedValue({ chunks: [{ content: "scan" }], visual });
+
+    await processFile({ fileId: "file-1" });
+
+    expect(mockStage).toHaveBeenCalledWith(expect.objectContaining({ visual }));
+  });
+
+  it("does not ask for a retry of a file too big to read", async () => {
+    mockExtract.mockRejectedValue(new VisionLimitError("too many pages"));
+
+    await expect(processFile({ fileId: "file-1" })).resolves.toEqual({
+      success: false,
+      chunkCount: 0,
+    });
+
+    expect(mockRestore).toHaveBeenCalledWith(db, ["file-1"], "too many pages", {
+      isFinal: true,
+    });
     expectFileUnchanged();
   });
 });
@@ -305,7 +381,7 @@ it.each([
 });
 
 it("does not start over when a finished file's job is delivered again", async () => {
-  file = { ...file, metadata: { processingVersion: 2 } };
+  file = { ...file, metadata: { processingVersion: 3 } };
 
   await expect(processFile({ fileId: "file-1" })).resolves.toEqual({
     success: false,

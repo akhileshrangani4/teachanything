@@ -1,7 +1,12 @@
 import { db } from "@teachanything/db";
 import { userFiles } from "@teachanything/db/schema";
 import { eq, ne, and } from "drizzle-orm";
-import { createOpenRouterClient, createRAGService } from "@teachanything/ai";
+import {
+  createOpenRouterClient,
+  createRAGService,
+  VISION_DEADLINE_MS,
+  VisionLimitError,
+} from "@teachanything/ai";
 import { env } from "@/lib/env";
 import { logInfo, logError } from "@/lib/logger";
 import {
@@ -23,12 +28,23 @@ import {
   publishStagedChunks,
   stageChunks,
   type NewChunk,
+  type StagedChunks,
 } from "./staged-chunks";
+import { visionOptions } from "./vision-options";
 
 type UserFile = typeof userFiles.$inferSelect;
 type RagService = ReturnType<typeof createRAGService>;
+type ExtractedChunks = {
+  chunks: NewChunk[];
+  visual?: StagedChunks["visual"];
+};
 
-const EXTRACTION_TIMEOUT_MS = 60_000;
+/**
+ * Text extraction plus the vision step. The vision step aborts its own calls
+ * at its deadline; this outer limit only stops waiting, so it sits a minute
+ * above that and still leaves the 300 s job room to save and embed.
+ */
+const EXTRACTION_TIMEOUT_MS = VISION_DEADLINE_MS + 60_000;
 
 /**
  * How long one run embeds before it leaves the rest to a new job. The job is
@@ -77,11 +93,11 @@ export async function processFile(params: {
     if (resumable) {
       staged = resumable;
     } else {
-      const chunks = await extractChunks(file, ragService);
-      if (!chunks) return settleFailure(file, STORAGE_MISSING_ERROR, staged);
+      const extracted = await extractChunks(file, ragService);
+      if (!extracted) return settleFailure(file, STORAGE_MISSING_ERROR, staged);
       const saved = await stageChunks({
         fileId,
-        chunks,
+        ...extracted,
         keepsCurrent: file.processingStatus === "completed",
       });
       if (!saved) return stopTakenOver(fileId);
@@ -106,7 +122,7 @@ export async function processFile(params: {
       await updateProgress(fileId, "storing", 95, embedded, staged.total);
       const isPublished = await publishStagedChunks(
         fileId,
-        completedMetadata(staged.total, startedAt),
+        completedMetadata(staged, startedAt),
       );
       if (!isPublished) return stopTakenOver(fileId);
 
@@ -119,7 +135,15 @@ export async function processFile(params: {
   } catch (error) {
     logError(error, "File processing failed", { fileId });
 
-    await settleFailure(file, sanitizeProcessingError(error), staged);
+    const isFinal = error instanceof VisionLimitError;
+    const settled = await settleFailure(
+      file,
+      sanitizeProcessingError(error),
+      staged,
+      { isFinal },
+    );
+    // Not retried; see VisionLimitError.
+    if (isFinal) return settled;
     throw error;
   }
 
@@ -131,7 +155,7 @@ export async function processFile(params: {
 }
 
 function completedMetadata(
-  chunkCount: number,
+  { total: chunkCount, visual }: StagedChunks,
   startedAt: number,
 ): FileMetadata {
   const now = new Date().toISOString();
@@ -139,6 +163,7 @@ function completedMetadata(
     chunkCount,
     processedAt: now,
     processingVersion: CURRENT_PROCESSING_VERSION,
+    ...(visual && { visual }),
     processingProgress: {
       stage: "storing",
       percentage: 100,
@@ -235,7 +260,7 @@ async function claimFile(fileId: string): Promise<UserFile | null> {
 async function extractChunks(
   file: UserFile,
   ragService: RagService,
-): Promise<NewChunk[] | null> {
+): Promise<ExtractedChunks | null> {
   // Stage 1: Download file from storage (0-10%)
   await updateProgress(file.id, "downloading", 5);
   const downloaded = await downloadFileBuffer({
@@ -246,19 +271,30 @@ async function extractChunks(
 
   // Stage 2: Extract text content (10-30%)
   await updateProgress(file.id, "extracting", 10);
-  const pagedChunks = await withTimeout(
-    ragService.extractAndChunk(downloaded.buffer, file.fileType),
+  // A reprocess may leave a scan unread only if no earlier run transcribed one.
+  const scansRequired =
+    file.processingStatus !== "completed" ||
+    (file.metadata?.visual?.scannedPages ?? 0) > 0;
+  const { chunks: pagedChunks, visual } = await withTimeout(
+    ragService.extractAndChunk(downloaded.buffer, file.fileType, {
+      vision: visionOptions(file.id, file.userId, { scansRequired }),
+    }),
     EXTRACTION_TIMEOUT_MS,
     `File extraction timed out after ${EXTRACTION_TIMEOUT_MS / 1000}s`,
   );
 
+  if (visual) {
+    logInfo("File vision step finished", { fileId: file.id, ...visual });
+  }
+
   // Stage 3: Prepare the chunks (30-40%)
   await updateProgress(file.id, "chunking", 30, 0, pagedChunks.length);
-  return Promise.all(
+  const chunks = await Promise.all(
     pagedChunks.map(async ({ content, pageNumber }) => ({
       content,
       tokenCount: await ragService.countTokens(content),
       metadata: pageNumber != null ? { pageNumber } : {},
     })),
   );
+  return { chunks, visual };
 }

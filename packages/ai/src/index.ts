@@ -7,3 +7,4 @@ export * from "./rag-service";
 export * from "./rrf";
 export * from "./token-budget";
 export * from "./transcription";
+export * from "./visual-content";

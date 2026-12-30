@@ -29,7 +29,7 @@ export default function PrivacyPolicyPage() {
       <main className="max-w-3xl mx-auto px-6 py-12">
         <article className={s.prose}>
           <h1>Privacy Policy</h1>
-          <p data-legal-meta>Last updated November 13, 2026</p>
+          <p data-legal-meta>Last updated December 5, 2026</p>
 
           <p>
             This Privacy Notice for <BrandName /> (&ldquo;we,&rdquo;
@@ -556,6 +556,15 @@ export default function PrivacyPolicyPage() {
               data to the underlying model provider.
             </li>
             <li>
+              <strong>OpenRouter (file images)</strong> -- When an uploaded PDF
+              has scanned pages (pages that are pictures of text), or a PDF,
+              Word, or PowerPoint file contains diagrams, charts, or pictures,
+              images of those pages or pictures are sent through OpenRouter to
+              Google&rsquo;s Gemini model, which returns their text or a short
+              description so the content can be searched. Uploaded image files
+              (JPEG, PNG, WebP, TIFF) are still read on our own servers.
+            </li>
+            <li>
               <strong>OpenAI</strong> (openai.com) -- Processes text excerpts
               from uploaded files and user chat messages to generate vector
               embeddings used for semantic search (retrieval-augmented
@@ -705,8 +714,10 @@ export default function PrivacyPolicyPage() {
           <ol>
             <li>The file is stored in Supabase cloud storage.</li>
             <li>
-              Text is extracted from the file on our servers (no third-party
-              processing for extraction).
+              Text is extracted from the file on our servers. Scanned PDF pages
+              and the diagrams and pictures inside files are the exception:
+              images of them are sent through OpenRouter to Google&rsquo;s
+              Gemini model to read their text or describe them.
             </li>
             <li>
               The extracted text is split into chunks, and each chunk is sent to

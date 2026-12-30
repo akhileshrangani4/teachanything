@@ -2,6 +2,8 @@ import { eq, and, or, isNull, inArray, sql } from "drizzle-orm";
 import { userFiles, chatbotFileAssociations } from "@teachanything/db/schema";
 import {
   CURRENT_PROCESSING_VERSION,
+  MAX_REPROCESS_ATTEMPTS,
+  REPROCESS_RETRY_AFTER,
   processFile,
 } from "@/server/file-processor";
 import { excludeCrawledPages } from "@/server/crawled-page-files";
@@ -29,6 +31,19 @@ const isOldVersion = or(
   sql`(${userFiles.metadata} ->> 'processingVersion')::int < ${CURRENT_PROCESSING_VERSION}`,
 );
 
+const failure = sql`${userFiles.metadata} -> 'reprocessFailure'`;
+
+/**
+ * A failed reprocess is retried after a back-off, a few times per version
+ * (see restoreAfterFailedReprocess); each attempt can pay for vision again.
+ */
+const isRetryDue = or(
+  isNull(failure),
+  sql`(${failure} ->> 'version')::int < ${CURRENT_PROCESSING_VERSION}`,
+  sql`(${failure} ->> 'attempts')::int < ${MAX_REPROCESS_ATTEMPTS}
+    AND (${failure} ->> 'at')::timestamptz < now() - ${REPROCESS_RETRY_AFTER}::interval`,
+);
+
 /**
  * Lazily reprocess files ingested under an older processing version so they gain
  * page-aware chunks + pageNumber metadata (issue #271). Non-blocking and
@@ -52,6 +67,7 @@ export async function maybeEnqueueReprocess(
           eq(userFiles.processingStatus, "completed"),
           excludeCrawledPages,
           isOldVersion,
+          isRetryDue,
           isNotQueued,
         ),
       )

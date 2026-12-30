@@ -3,6 +3,7 @@ import { userFiles } from "@teachanything/db/schema";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { excludeCrawledPages, isCrawledPagePath } from "./crawled-page-files";
 import { logInfo, logError } from "@/lib/logger";
+import { restoreAfterFailedReprocess } from "@/server/file-processor/processing-version";
 
 /**
  * A file sitting in `pending` this long never had its job picked up -- the
@@ -145,40 +146,6 @@ export function staleFileError(status: string): string {
 }
 
 /**
- * What a stale file becomes when it has something of its own to keep, or null
- * when it is simply failed along with the others.
- */
-function settleOnItsOwn({
-  processingStatus,
-  metadata,
-}: Pick<
-  typeof userFiles.$inferSelect,
-  "processingStatus" | "metadata"
->): Partial<typeof userFiles.$inferInsert> | null {
-  // A dead reprocess goes back to how the file was, not to `failed`: its
-  // previous chunks are still there and it never stopped serving them.
-  if (metadata?.reprocessing) {
-    return {
-      processingStatus: "completed",
-      metadata: { ...metadata.previous, staged: metadata.staged },
-    };
-  }
-  // Losing the attempts would let the repair job retry this file forever, and
-  // losing the saved chunks would make its next run start over.
-  if (metadata?.repair || metadata?.staged) {
-    return {
-      processingStatus: "failed",
-      metadata: {
-        error: staleFileError(processingStatus),
-        repair: metadata.repair,
-        staged: metadata.staged,
-      },
-    };
-  }
-  return null;
-}
-
-/**
  * Mark abandoned file-processing runs as failed so they stop spinning forever
  * and the owner can retry or delete them.
  *
@@ -244,30 +211,48 @@ export async function sweepStaleFiles(params: {
       return;
     }
 
-    // Both writes below re-check the status in the WHERE clause, so a file that
+    // Every write below re-checks the status in the WHERE clause, so a file that
     // moved on between the read and the write is left alone.
 
-    for (const file of stale) {
-      const settled = settleOnItsOwn(file);
-      if (!settled) continue;
+    // A dead reprocess goes back to how the file was, not to `failed`: its
+    // previous chunks are still there and it never stopped serving them.
+    await restoreAfterFailedReprocess(
+      db,
+      stale.filter((file) => file.metadata?.reprocessing).map(({ id }) => id),
+      STALE_PROCESSING_ERROR,
+    );
+    const dead = stale.filter((file) => !file.metadata?.reprocessing);
 
+    // Losing the attempts would let the repair job retry a file forever, and
+    // losing the saved chunks would make its next run start over.
+    for (const { id, processingStatus, metadata } of dead) {
+      if (!metadata?.repair && !metadata?.staged) continue;
       await db
         .update(userFiles)
-        .set(settled)
+        .set({
+          processingStatus: "failed",
+          metadata: {
+            error: staleFileError(processingStatus),
+            repair: metadata.repair,
+            staged: metadata.staged,
+          },
+        })
         .where(
           and(
-            eq(userFiles.id, file.id),
-            eq(userFiles.processingStatus, file.processingStatus),
+            eq(userFiles.id, id),
+            eq(userFiles.processingStatus, processingStatus),
           ),
         );
     }
 
     // The rest, grouped by the message each status earns.
     for (const status of IN_PROGRESS_STATUSES) {
-      const ids = stale
+      const ids = dead
         .filter(
-          (file) =>
-            file.processingStatus === status && settleOnItsOwn(file) === null,
+          ({ processingStatus, metadata }) =>
+            processingStatus === status &&
+            !metadata?.repair &&
+            !metadata?.staged,
         )
         .map((file) => file.id);
       if (ids.length === 0) continue;

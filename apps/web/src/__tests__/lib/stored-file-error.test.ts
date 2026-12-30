@@ -1,6 +1,10 @@
 import { describe, it, expect } from "@jest/globals";
 import en from "../../../messages/en.json";
 import fr from "../../../messages/fr.json";
+import {
+  VISION_LIMIT_MESSAGES,
+  VisionLimitError,
+} from "@teachanything/ai/visual-content";
 import { createI18n } from "@/i18n/create-i18n";
 import {
   fileAssociationErrorMessage,
@@ -27,7 +31,19 @@ describe("storedFileErrorMessage", () => {
   });
 
   // If the pipeline's English drifts from the catalog, these stop translating.
+  // The vision step's limits reach the owner as these fixed sentences.
   it.each([
+    [VISION_LIMIT_MESSAGES.tooManyScannedPages, "scanTooManyPages"],
+    [VISION_LIMIT_MESSAGES.dailyLimit, "scanDailyLimit"],
+    [VISION_LIMIT_MESSAGES.tooSlow, "scanTooSlow"],
+  ] as const)("translates the vision limit %s", (raw, key) => {
+    const stored = sanitizeProcessingError(new VisionLimitError(raw));
+    expect(stored).toBe(en.files.errors[key]);
+    expect(storedFileErrorMessage(french, stored)).toBe(fr.files.errors[key]);
+  });
+
+  it.each([
+    ["Could not read 2 scanned page(s) of this PDF", "scanUnreadable"],
     ["something timed out", "timedOut"],
     ["no readable text in file", "noReadableText"],
     ["bytes do not match the file type", "formatMismatch"],

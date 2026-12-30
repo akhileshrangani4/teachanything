@@ -2,13 +2,9 @@ import { db } from "@teachanything/db";
 import { userFiles } from "@teachanything/db/schema";
 import { and, eq } from "drizzle-orm";
 import { logInfo, logError } from "@/lib/logger";
+import { restoreAfterFailedReprocess } from "./processing-version";
 
-/**
- * Bump when ingestion logic changes (chunking, page metadata, etc.). Files with
- * userFiles.metadata.processingVersion < this are reprocessed lazily on access.
- * v1 = pre-page flat chunks @2500; v2 = page-aware @1000 with pageNumber.
- */
-export const CURRENT_PROCESSING_VERSION = 2;
+export { CURRENT_PROCESSING_VERSION } from "./processing-version";
 
 export type FileMetadata = NonNullable<typeof userFiles.$inferSelect.metadata>;
 
@@ -19,8 +15,8 @@ export type FileMetadata = NonNullable<typeof userFiles.$inferSelect.metadata>;
  *
  * `file` is the row as it was before the claim. A file that was `completed` was
  * being reprocessed and its chunks are untouched, so it goes back to how it was
- * and stays searchable. Its old version and `reprocessQueuedAt` come back too, so
- * the lazy reprocess tries again later. Any other file is marked `failed`.
+ * and stays searchable (see `restoreAfterFailedReprocess`, also for `isFinal`).
+ * Any other file is marked `failed`.
  *
  * `staged` is what the run had saved so far. Both keep it: the next run carries
  * on from there, and search must know which chunks to leave out.
@@ -32,38 +28,29 @@ export async function settleFailure(
   >,
   reason: string,
   staged?: FileMetadata["staged"],
+  options: { isFinal?: boolean } = {},
 ): Promise<{ success: false; chunkCount: 0 }> {
-  const wasCompleted = file.processingStatus === "completed";
   try {
-    await db
-      .update(userFiles)
-      .set(
-        wasCompleted
-          ? {
-              processingStatus: "completed",
-              metadata: { ...file.metadata, staged },
-            }
-          : {
-              processingStatus: "failed",
-              metadata: {
-                error: reason,
-                repair: file.metadata?.repair,
-                staged,
-              },
-            },
-      )
-      // Not once another run has finished the file or taken it over.
-      .where(
-        and(
-          eq(userFiles.id, file.id),
-          eq(userFiles.processingStatus, "processing"),
-        ),
-      );
-    if (wasCompleted) {
+    if (file.processingStatus === "completed") {
+      await restoreAfterFailedReprocess(db, [file.id], reason, options);
       logInfo("Reprocess failed, kept the existing chunks", {
         fileId: file.id,
         reason,
       });
+    } else {
+      await db
+        .update(userFiles)
+        .set({
+          processingStatus: "failed",
+          metadata: { error: reason, repair: file.metadata?.repair, staged },
+        })
+        // Not once another run has finished the file or taken it over.
+        .where(
+          and(
+            eq(userFiles.id, file.id),
+            eq(userFiles.processingStatus, "processing"),
+          ),
+        );
     }
   } catch (statusError) {
     // Never mask the error that stopped the run.
@@ -123,41 +110,40 @@ export async function updateProgress(
 ) {
   const now = new Date().toISOString();
 
-  // Get current file to preserve existing metadata
-  const [currentFile] = await db
-    .select()
-    .from(userFiles)
-    .where(eq(userFiles.id, fileId))
-    .limit(1);
+  // Not once a retry or the stale sweep has taken the file off this run.
+  const isThisRun = and(
+    eq(userFiles.id, fileId),
+    eq(userFiles.processingStatus, "processing"),
+  );
+  await db.transaction(async (tx) => {
+    // Locked: the vision step reports progress without waiting for it, and a
+    // late report must not write back metadata from before chunks were staged.
+    const [file] = await tx
+      .select({ metadata: userFiles.metadata })
+      .from(userFiles)
+      .where(isThisRun)
+      .for("update");
+    if (!file) return;
 
-  const existingMetadata = currentFile?.metadata || {};
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { error: _prevError, ...cleanMetadata } = existingMetadata;
-  const startedAt = existingMetadata?.processingProgress?.startedAt || now;
-
-  await db
-    .update(userFiles)
-    .set({
-      processingStatus: "processing",
-      metadata: {
-        ...cleanMetadata,
-        processingProgress: {
-          stage,
-          percentage: Math.min(100, Math.max(0, percentage)),
-          currentChunk,
-          totalChunks,
-          startedAt,
-          lastUpdatedAt: now,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { error: _prevError, ...metadata } = file.metadata ?? {};
+    await tx
+      .update(userFiles)
+      .set({
+        metadata: {
+          ...metadata,
+          processingProgress: {
+            stage,
+            percentage: Math.min(100, Math.max(0, percentage)),
+            currentChunk,
+            totalChunks,
+            startedAt: metadata.processingProgress?.startedAt ?? now,
+            lastUpdatedAt: now,
+          },
         },
-      },
-    })
-    // Not once a retry or the stale sweep has taken the file off this run.
-    .where(
-      and(
-        eq(userFiles.id, fileId),
-        eq(userFiles.processingStatus, "processing"),
-      ),
-    );
+      })
+      .where(isThisRun);
+  });
 
   logInfo(`File processing progress: ${stage} ${percentage}%`, {
     fileId,
