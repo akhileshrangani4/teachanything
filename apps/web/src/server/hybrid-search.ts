@@ -2,13 +2,14 @@ import { eq, and, inArray, isNotNull, sql } from "drizzle-orm";
 import { fileChunks, userFiles } from "@teachanything/db/schema";
 import { reciprocalRankFusion } from "@teachanything/ai/rrf";
 import type { db as DbType } from "@teachanything/db";
-import { isSearchableFile } from "@/server/searchable-files";
+import { isLiveChunk, isSearchableFile } from "@/server/searchable-files";
 
 export interface HybridSearchParams {
   db: typeof DbType;
   fileIds: string[];
   query: string;
-  queryEmbedding: number[];
+  /** Null when the query could not be embedded: searches by keyword only. */
+  queryEmbedding: number[] | null;
   limit: number;
   /** Restrict to a single file (tool fileId arg). */
   fileId?: string;
@@ -95,7 +96,7 @@ async function vectorCandidates(
  * Runs two independent retrievers, vector similarity (HNSW) and Postgres
  * full-text (tsvector), over the same file scope, then fuses their rankings in
  * TypeScript via Reciprocal Rank Fusion. FTS is weighted higher when the user
- * quoted an exact phrase.
+ * quoted an exact phrase. Without a query embedding only full-text runs.
  *
  * There is deliberately no trigram (pg_trgm) retriever. `similarity()` is
  * Jaccard over trigram sets, so a question can never reach the 0.3 threshold
@@ -106,7 +107,7 @@ async function vectorCandidates(
  * MATCHES rag-context.ts vector patterns: cosine `1 - (embedding <=> :json)` in
  * SELECT, raw distance `embedding <=> :json` in ORDER BY (HNSW index), the
  * `JSON.stringify(queryEmbedding)` literal, the userFiles join, and the
- * `isSearchableFile` + `isNotNull(embedding)` filters.
+ * `isSearchableFile` + `isLiveChunk` + `isNotNull(embedding)` filters.
  */
 export async function hybridSearch(
   params: HybridSearchParams,
@@ -121,11 +122,11 @@ export async function hybridSearch(
   if (fileIds.length === 0) return [];
 
   const overfetch = Math.min(limit * 2, 60);
-  const embeddingLiteral = JSON.stringify(queryEmbedding);
 
   const baseWhere = and(
     inArray(fileChunks.fileId, fileIds),
     isSearchableFile,
+    isLiveChunk,
     isNotNull(fileChunks.embedding),
   );
 
@@ -135,7 +136,14 @@ export async function hybridSearch(
   // wall-clock cost is the slower one rather than the sum.
   const [vectorRows, ftsRows] = await Promise.all([
     // 1. Vector candidates (HNSW, distance ascending)
-    vectorCandidates(db, baseWhere, embeddingLiteral, overfetch),
+    queryEmbedding
+      ? vectorCandidates(
+          db,
+          baseWhere,
+          JSON.stringify(queryEmbedding),
+          overfetch,
+        )
+      : [],
 
     // 2. Full-text candidates (see lexicalTsQuery + ts_rank_cd)
     db

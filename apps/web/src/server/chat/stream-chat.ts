@@ -63,8 +63,8 @@ type StreamChatParams = {
  * model can render study tools (`showQuiz`) client-side.
  *
  * Behavior preserved from the pre-AI-SDK tRPC implementation:
- * - Agentic retrieval path (#357): retrieval tools + grounding rule + the
- *   `done` tool, with the empty-response fallback to a static (no-tools) turn.
+ * - Agentic retrieval path (#357): retrieval tools + grounding rule,
+ *   with the empty-response fallback to a static (no-tools) turn.
  * - Study tools are always available on tool-capable models, even with zero
  *   files; retrieval tools require files + a healthy RAG pipeline.
  * - Retrieval tool RESULTS never reach the browser (privacy) and are stripped
@@ -195,15 +195,10 @@ async function streamClaimedTurn(
 
   // Tool gate (capability follows tools):
   // - Study tools are ALWAYS on for tool-capable models, files or not.
-  // - Retrieval tools require a tool-capable model, files, AND a healthy RAG
-  //   pipeline (a ragFailureNote means embeddings are down -- tool searches
-  //   would fail the same way, so we take the no-retrieval path whose prompt
-  //   carries the failure note).
+  // - Retrieval tools require a tool-capable model and files. They stay on when
+  //   embeddings are down (ragFailureNote): searches then run by keyword.
   const modelCanUseTools = modelSupportsTools(chatbot.model);
-  const useRetrievalTools =
-    modelCanUseTools &&
-    ragResult.fileIds.length > 0 &&
-    !ragResult.ragFailureNote;
+  const useRetrievalTools = modelCanUseTools && ragResult.fileIds.length > 0;
 
   // Build retrieval tools once. `toolSources` and `toolPassages` accumulate as
   // the tools run: the sources merge into the final source list, and the
@@ -217,6 +212,7 @@ async function streamClaimedTurn(
       db: database,
       fileIds: ragResult.fileIds,
       aiClient,
+      isKeywordOnly: ragResult.ragFailureNote !== "",
     });
     retrievalTools = rt.tools;
     toolSources = rt.sources;

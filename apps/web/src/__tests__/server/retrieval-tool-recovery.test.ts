@@ -25,6 +25,7 @@ jest.unstable_mockModule("@/server/hybrid-search", () => ({
 }));
 
 const { createRetrievalTools } = await import("@/server/retrieval-tools");
+const { RETRIEVAL_TOOL_NAMES } = await import("@/lib/retrieval-tool-names");
 
 const SYLLABUS_ID = "550e8400-e29b-41d4-a716-446655440000";
 const NOTES_ID = "6f0a5c2e-7b7b-4c5a-9b4a-2f1d3e4c5a6b";
@@ -299,5 +300,21 @@ describe("retrieval tools recovering from a model's mistakes", () => {
       [7, "Unit of analysis: who or what is studied.", 0],
       [8, "In ecological studies it is a group.", 1],
     ]);
+  });
+});
+
+describe("the retrieval toolset", () => {
+  it("offers exactly the tools whose results are kept from the browser", () => {
+    const { tools } = makeTools();
+    expect(Object.keys(tools).sort()).toEqual([...RETRIEVAL_TOOL_NAMES].sort());
+  });
+
+  // A tool with nothing to run ends the turn, so the model puts its answer in
+  // the call. Those answers ignored the chatbot's own instructions.
+  it("has no tool the model could answer through instead of in text", () => {
+    const { tools } = makeTools();
+    for (const retrievalTool of Object.values(tools)) {
+      expect(retrievalTool.execute).toBeInstanceOf(Function);
+    }
   });
 });

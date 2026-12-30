@@ -94,6 +94,15 @@ export interface RepairRecord {
   at: string; // ISO time of the last one
 }
 
+/** What the vision step read and what it cost (see ai/visual-content.ts). */
+export interface VisualRecord {
+  model: string;
+  scannedPages: number;
+  figures: number;
+  skipped: number;
+  costUsd: number;
+}
+
 // Better Auth: Users table
 // Note: Better Auth uses nanoid for IDs, not UUIDs
 export const user = pgTable("user", {
@@ -244,14 +253,7 @@ export const userFiles = pgTable(
         error?: string;
         chunkCount?: number;
         processedAt?: string;
-        // What the vision step read and what it cost (visual-content.ts)
-        visual?: {
-          model: string;
-          scannedPages: number;
-          figures: number;
-          skipped: number;
-          costUsd: number;
-        };
+        visual?: VisualRecord;
         // Processing progress tracking
         processingProgress?: {
           stage:
@@ -262,6 +264,8 @@ export const userFiles = pgTable(
           startedAt?: string;
           lastUpdatedAt?: string;
         };
+        // When a chat last queued this file for a reprocess (server/reprocess.ts).
+        reprocessQueuedAt?: string;
         // Set while a file that already worked is reprocessed: its previous
         // chunks stay searchable until the new ones replace them, and
         // `previous` (its old metadata) is restored if the run fails.
@@ -272,6 +276,15 @@ export const userFiles = pgTable(
         // Failed reprocess attempts toward `version`, the last one `at` (ISO
         // time). The lazy reprocess retries after a back-off, up to a cap.
         reprocessFailure?: { version: number; attempts: number; at: string };
+        // Chunks of a run that has not finished, numbered `from` and up. Search
+        // does not see them. Kept when a run stops, so the next one carries on.
+        // `visual` moves to the file once they are all embedded.
+        staged?: {
+          from: number;
+          total: number;
+          version: number;
+          visual?: VisualRecord;
+        };
         // Kept across failed runs, so repairs of one file stay capped.
         repair?: RepairRecord;
       }>()

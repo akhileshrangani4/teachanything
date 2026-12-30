@@ -31,7 +31,9 @@ export const REPROCESS_RETRY_AFTER = "1 day";
  * committed), and so is its old processing version, so the lazy reprocess
  * tries again after `REPROCESS_RETRY_AFTER`, up to `MAX_REPROCESS_ATTEMPTS`
  * times for this version. `isFinal` (a file too big to read, which will fail
- * the same way again) uses up the attempts at once. The reason is kept.
+ * the same way again) uses up the attempts at once. The reason is kept, and so
+ * are the chunks the run had staged: the next one carries on from them, and
+ * search must know which to leave out.
  */
 export async function restoreAfterFailedReprocess(
   db: typeof DbType,
@@ -61,7 +63,8 @@ export async function restoreAfterFailedReprocess(
         'reprocessFailure', jsonb_build_object(
           'version', ${CURRENT_PROCESSING_VERSION}::int,
           'attempts', ${attempts},
-          'at', now()))`,
+          'at', now()))
+        || jsonb_strip_nulls(jsonb_build_object('staged', ${userFiles.metadata} -> 'staged'))`,
     })
     .where(
       and(

@@ -53,15 +53,13 @@ jest.unstable_mockModule("@teachanything/ai", () => ({
   createRAGService: () => ({
     extractAndChunk: () => extract(),
     countTokens: async () => 3,
+    generateEmbeddingsForChunks: async (texts: string[]) =>
+      texts.map(() => new Array(1536).fill(0.01)),
   }),
 }));
 jest.unstable_mockModule("@/server/file-processor/storage-download", () => ({
   downloadFileBuffer: async () =>
     isStored ? { ok: true, buffer: Buffer.from("%PDF") } : { ok: false },
-}));
-jest.unstable_mockModule("@/server/file-processor/embedding", () => ({
-  embedChunksInBatches: async ({ chunks }: { chunks: string[] }) =>
-    chunks.map(() => new Array(1536).fill(0.01)),
 }));
 jest.unstable_mockModule("@/server/file-processor/vision-options", () => ({
   visionOptions: () => ({}),

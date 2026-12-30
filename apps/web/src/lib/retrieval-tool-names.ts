@@ -13,7 +13,6 @@ export const RETRIEVAL_TOOL_NAMES = [
   "get_page",
   "get_context_around",
   "list_documents",
-  "done",
 ] as const;
 
 /** The same set, as the `tool-`-prefixed UIMessage part types the client sees. */

@@ -75,24 +75,22 @@ describe("buildTurnPrompts", () => {
     );
   });
 
-  it("prepends the RAG failure note on the non-retrieval and fallback prompts", () => {
-    const r = buildTurnPrompts({
-      ...base,
-      modelCanUseTools: true,
-      useRetrievalTools: false,
-    });
-    expect(r.primarySystemPrompt.startsWith("[RAG-FAILED]")).toBe(true);
-    expect(r.fallbackSystemPrompt.startsWith("[RAG-FAILED]")).toBe(true);
-  });
-
-  it("never puts the failure note on the retrieval primary prompt", () => {
-    const r = buildTurnPrompts({
-      ...base,
-      modelCanUseTools: true,
-      useRetrievalTools: true,
-    });
-    expect(r.primarySystemPrompt.startsWith("[BASE]")).toBe(true);
-  });
+  // The search tools stay on while embeddings are down, so the prompt that
+  // carries them needs the note as much as the others do.
+  it.each([true, false])(
+    "prepends the RAG failure note on both prompts (retrieval tools: %s)",
+    (useRetrievalTools) => {
+      const r = buildTurnPrompts({
+        ...base,
+        modelCanUseTools: true,
+        useRetrievalTools,
+      });
+      expect(r.primarySystemPrompt.startsWith("[RAG-FAILED][BASE]")).toBe(true);
+      expect(r.fallbackSystemPrompt.startsWith("[RAG-FAILED][BASE]")).toBe(
+        true,
+      );
+    },
+  );
 
   it("keeps the fallback prompt free of tool instructions", () => {
     const r = buildTurnPrompts({

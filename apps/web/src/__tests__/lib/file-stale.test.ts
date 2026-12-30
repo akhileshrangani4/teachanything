@@ -310,6 +310,18 @@ describe("sweepStaleFiles", () => {
     ]);
   });
 
+  it("keeps the chunks a dead run had saved, so the next one carries on", async () => {
+    const staged = { from: 4, total: 900, version: 2 };
+    const { db, updates } = fakeDb([[upload({ metadata: { staged } })]]);
+    await sweepStaleFiles({ db, userId: freshUser(), now: NOW });
+    expect(updates).toEqual([
+      {
+        processingStatus: "failed",
+        metadata: { error: STALE_PROCESSING_ERROR, staged },
+      },
+    ]);
+  });
+
   it("fails a stuck pending file with the pending message", async () => {
     const { db, updates } = fakeDb([
       [

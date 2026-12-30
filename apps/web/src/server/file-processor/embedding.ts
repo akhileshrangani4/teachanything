@@ -1,80 +1,104 @@
 import { logInfo } from "@/lib/logger";
+import { db } from "@teachanything/db";
+import { fileChunks } from "@teachanything/db/schema";
+import { and, asc, count, gt, isNull } from "drizzle-orm";
 import { EMBEDDING_MODEL } from "@teachanything/ai/models";
 import { createRAGService, createOpenRouterClient } from "@teachanything/ai";
 import { updateProgress } from "./file-status";
+import {
+  isStagedChunk,
+  saveEmbeddings,
+  type StagedChunks,
+} from "./staged-chunks";
 
 type RagService = ReturnType<typeof createRAGService>;
 type OpenRouterClient = ReturnType<typeof createOpenRouterClient>;
 
+/** Small enough to stay clear of the provider's rate limits. */
+const BATCH_SIZE = 50;
+/** Embedding is 40% to 90% of the progress bar. */
+const PROGRESS_START = 40;
+const PROGRESS_RANGE = 50;
+
 /**
- * Generate embeddings for every chunk in batches, validating each batch and
- * reporting progress after it completes. Returns the embeddings in chunk order.
+ * Embed the staged chunks that have no embedding yet, saving each batch as it
+ * completes. Stops at the deadline, but never before one batch, so every run
+ * gets further. Returns how many are embedded, those of earlier runs included.
  */
-export async function embedChunksInBatches(params: {
+export async function embedStagedChunks(params: {
   fileId: string;
-  chunks: string[];
+  staged: StagedChunks;
+  /** Epoch milliseconds. */
+  deadline: number;
   ragService: RagService;
   openrouterClient: OpenRouterClient;
-}): Promise<number[][]> {
-  const { fileId, chunks, ragService, openrouterClient } = params;
+}): Promise<number> {
+  const { fileId, staged, deadline, ragService, openrouterClient } = params;
+  const isWaiting = and(
+    isStagedChunk(fileId, staged),
+    isNull(fileChunks.embedding),
+  );
 
-  // Generate embeddings in batches for better performance
-  const embeddings: number[][] = [];
-  const embeddingProgressStart = 40;
-  const embeddingProgressRange = 50; // 40% to 90%
-  const BATCH_SIZE = 50; // Process 50 chunks at a time (reduced to avoid rate limits)
+  const [waiting] = await db
+    .select({ count: count() })
+    .from(fileChunks)
+    .where(isWaiting);
+  let embedded = staged.total - (waiting?.count ?? 0);
+  let lastIndex = staged.from - 1;
 
-  for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
-    const batchEnd = Math.min(i + BATCH_SIZE, chunks.length);
-    const batch = chunks.slice(i, batchEnd);
+  while (embedded < staged.total) {
+    const batch = await db
+      .select({
+        id: fileChunks.id,
+        chunkIndex: fileChunks.chunkIndex,
+        content: fileChunks.content,
+      })
+      .from(fileChunks)
+      .where(and(isWaiting, gt(fileChunks.chunkIndex, lastIndex)))
+      .orderBy(asc(fileChunks.chunkIndex))
+      .limit(BATCH_SIZE);
+    // Deleted, or embedded by another run in the meantime.
+    if (batch.length === 0) break;
 
-    // Validate batch
-    for (let j = 0; j < batch.length; j++) {
-      if (!batch[j]) {
-        throw new Error(`Missing chunk at index ${i + j}`);
-      }
-    }
-
-    // Generate embeddings for entire batch in parallel
-    const batchEmbeddings = await ragService.generateEmbeddingsForChunks(
-      batch,
+    const embeddings = await ragService.generateEmbeddingsForChunks(
+      batch.map((chunk) => chunk.content),
       openrouterClient,
     );
+    await saveEmbeddings(
+      batch.map(({ id, chunkIndex }, i) => ({
+        id,
+        embedding: validEmbedding(embeddings[i], chunkIndex),
+      })),
+    );
 
-    // Validate embeddings
-    for (let j = 0; j < batchEmbeddings.length; j++) {
-      const embedding = batchEmbeddings[j];
-      if (!embedding) {
-        throw new Error(`Failed to generate embedding for chunk ${i + j}`);
-      }
-      if (embedding.length !== EMBEDDING_MODEL.dimensions) {
-        throw new Error(
-          `Embedding dimension mismatch for chunk ${i + j}: got ${embedding.length}, expected ${EMBEDDING_MODEL.dimensions}`,
-        );
-      }
-    }
-
-    embeddings.push(...batchEmbeddings);
-
-    // Update progress after each batch
-    const progress =
-      embeddingProgressStart +
-      (batchEnd / chunks.length) * embeddingProgressRange;
+    embedded += batch.length;
+    lastIndex = batch[batch.length - 1]!.chunkIndex;
     await updateProgress(
       fileId,
       "embedding",
-      progress,
-      batchEnd,
-      chunks.length,
+      PROGRESS_START + (embedded / staged.total) * PROGRESS_RANGE,
+      embedded,
+      staged.total,
     );
 
-    logInfo(`Batch ${Math.floor(i / BATCH_SIZE) + 1} completed`, {
-      fileId,
-      processed: batchEnd,
-      total: chunks.length,
-      percentage: progress.toFixed(1),
-    });
+    if (Date.now() >= deadline) break;
   }
 
-  return embeddings;
+  logInfo("Embedded file chunks", { fileId, embedded, total: staged.total });
+  return embedded;
+}
+
+function validEmbedding(
+  embedding: number[] | undefined,
+  chunkIndex: number,
+): number[] {
+  if (!embedding) {
+    throw new Error(`Failed to generate embedding for chunk ${chunkIndex}`);
+  }
+  if (embedding.length !== EMBEDDING_MODEL.dimensions) {
+    throw new Error(
+      `Embedding dimension mismatch for chunk ${chunkIndex}: got ${embedding.length}, expected ${EMBEDDING_MODEL.dimensions}`,
+    );
+  }
+  return embedding;
 }

@@ -95,10 +95,7 @@ describe("cutOffMidSearch", () => {
     ).toBe(true);
   });
 
-  it("is false for the tools that end a turn by design", () => {
-    expect(cutOffMidSearch(ended(step({ toolCalls: calling("done") })))).toBe(
-      false,
-    );
+  it("is false for a study tool, which ends the turn by design", () => {
     expect(
       cutOffMidSearch(ended(step({ toolCalls: calling("showQuiz") }))),
     ).toBe(false);

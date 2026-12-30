@@ -65,15 +65,17 @@ beforeEach(() => {
 describe("files.retry", () => {
   it("keeps a reprocessing file's chunks and puts it back before running again", async () => {
     const previous = { processingVersion: 1, chunkCount: 4 };
+    // Lost, search would read the unfinished chunks too.
+    const staged = { from: 4, total: 900, version: 2 };
     const { updates, deleteChunks } = await retry({
       id: FILE_ID,
       processingStatus: "processing",
-      metadata: { reprocessing: true, previous },
+      metadata: { reprocessing: true, previous, staged },
     });
 
     expect(deleteChunks).not.toHaveBeenCalled();
     expect(updates).toEqual([
-      { processingStatus: "completed", metadata: previous },
+      { processingStatus: "completed", metadata: { ...previous, staged } },
     ]);
     expect(mockPublish).toHaveBeenCalledTimes(1);
   });

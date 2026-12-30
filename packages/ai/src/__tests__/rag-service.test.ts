@@ -4,7 +4,6 @@ import {
   it,
   expect,
   beforeEach,
-  afterEach,
   beforeAll,
   afterAll,
 } from "@jest/globals";
@@ -27,15 +26,10 @@ describe("RAGService", () => {
     service = new RAGService();
   });
 
-  afterEach(() => {
-    service.cleanup();
-  });
-
   describe("createRAGService", () => {
     it("returns a RAGService instance", () => {
       const instance = createRAGService();
       expect(instance).toBeInstanceOf(RAGService);
-      instance.cleanup();
     });
   });
 

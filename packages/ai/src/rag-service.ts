@@ -34,16 +34,36 @@ interface OfficeparserNode {
   children?: OfficeparserNode[];
 }
 
+type Encoder = { encode: (text: string) => number[] };
+
+let encoderPromise: Promise<Encoder | null> | undefined;
+
+/**
+ * One tokenizer for the whole process. Loading it blocks the event loop for a
+ * good part of a second, so callers have to share the promise: a check on the
+ * loaded value lets every call of a `Promise.all` load its own, which froze the
+ * server for minutes on a large file.
+ */
+function loadEncoder(): Promise<Encoder | null> {
+  encoderPromise ??= (async () => {
+    try {
+      // Use js-tiktoken for better serverless compatibility (pure JS, no WASM)
+      // Use encoding name directly instead of model name to avoid deprecation issues
+      const { getEncoding } = await import("js-tiktoken");
+      return getEncoding("o200k_base");
+    } catch {
+      logWarn("Failed to initialize tiktoken, using fallback token counter");
+      return null;
+    }
+  })();
+  return encoderPromise;
+}
+
 /**
  * RAG Service for file processing, chunking, and semantic search
  */
 export class RAGService {
   private textSplitter: RecursiveCharacterTextSplitter;
-  private encoder: {
-    encode: (text: string) => number[];
-    free?: () => void;
-  } | null;
-  private encoderInitialized: boolean = false;
 
   constructor() {
     // Chunk size tuned for citation precision (~250 tokens). Smaller chunks keep a
@@ -53,29 +73,6 @@ export class RAGService {
       chunkOverlap: 150,
       separators: ["\n\n", "\n", ".", " ", ""],
     });
-
-    // Don't initialize encoder here - do it lazily when needed
-    this.encoder = null;
-  }
-
-  /**
-   * Lazily initialize tiktoken encoder
-   */
-  private async initializeEncoder() {
-    if (this.encoderInitialized) {
-      return;
-    }
-
-    try {
-      // Use js-tiktoken for better serverless compatibility (pure JS, no WASM)
-      // Use encoding name directly instead of model name to avoid deprecation issues
-      const { getEncoding } = await import("js-tiktoken");
-      this.encoder = getEncoding("o200k_base");
-    } catch (error) {
-      logWarn("Failed to initialize tiktoken, using fallback token counter");
-      this.encoder = null;
-    }
-    this.encoderInitialized = true;
   }
 
   /**
@@ -457,14 +454,11 @@ export class RAGService {
    * Count tokens in text
    */
   async countTokens(text: string): Promise<number> {
-    // Initialize encoder if not already done
-    await this.initializeEncoder();
-
-    if (this.encoder) {
+    const encoder = await loadEncoder();
+    if (encoder) {
       try {
-        const tokens = this.encoder.encode(text);
-        return tokens.length;
-      } catch (error) {
+        return encoder.encode(text).length;
+      } catch {
         // Fallback to approximate count
         return Math.ceil(text.length / CHARS_PER_TOKEN);
       }
@@ -547,17 +541,6 @@ export class RAGService {
     topK: number = 5,
   ): T[] {
     return chunks.sort((a, b) => b.similarity - a.similarity).slice(0, topK);
-  }
-
-  /**
-   * Free up resources
-   */
-  cleanup() {
-    if (this.encoder && typeof this.encoder.free === "function") {
-      this.encoder.free();
-    }
-    this.encoder = null;
-    this.encoderInitialized = false;
   }
 }
 

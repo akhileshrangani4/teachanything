@@ -1,6 +1,6 @@
 import { db } from "@teachanything/db";
-import { userFiles, fileChunks } from "@teachanything/db/schema";
-import { eq, ne, and, sql } from "drizzle-orm";
+import { userFiles } from "@teachanything/db/schema";
+import { eq, ne, and } from "drizzle-orm";
 import {
   createOpenRouterClient,
   createRAGService,
@@ -13,21 +13,45 @@ import {
   sanitizeProcessingError,
   STORAGE_MISSING_ERROR,
 } from "@/lib/processing-error";
+import { publishFileProcessingJob } from "@/server/qstash";
 import {
+  pauseRun,
   settleFailure,
   updateProgress,
   CURRENT_PROCESSING_VERSION,
+  type FileMetadata,
 } from "./file-status";
 import { downloadFileBuffer } from "./storage-download";
-import { embedChunksInBatches } from "./embedding";
+import { embedStagedChunks } from "./embedding";
+import {
+  findResumable,
+  publishStagedChunks,
+  stageChunks,
+  type NewChunk,
+  type StagedChunks,
+} from "./staged-chunks";
 import { visionOptions } from "./vision-options";
+
+type UserFile = typeof userFiles.$inferSelect;
+type RagService = ReturnType<typeof createRAGService>;
+type ExtractedChunks = {
+  chunks: NewChunk[];
+  visual?: StagedChunks["visual"];
+};
 
 /**
  * Text extraction plus the vision step. The vision step aborts its own calls
  * at its deadline; this outer limit only stops waiting, so it sits a minute
- * above that and still leaves the 300 s job room to embed and store.
+ * above that and still leaves the 300 s job room to save and embed.
  */
 const EXTRACTION_TIMEOUT_MS = VISION_DEADLINE_MS + 60_000;
+
+/**
+ * How long one run embeds before it leaves the rest to a new job. The job is
+ * killed at 300 s (maxDuration in api/jobs/process-file), and a batch that
+ * starts just before the deadline still has to finish.
+ */
+const RUN_BUDGET_MS = 200_000;
 
 function withTimeout<T>(
   promise: Promise<T>,
@@ -43,177 +67,234 @@ function withTimeout<T>(
   );
 }
 
-/** Whether a file's earlier run transcribed scanned pages a reprocess could lose. */
-function hadTranscribedScans(previous: Record<string, unknown> | undefined) {
-  const visual = previous?.visual as { scannedPages?: number } | undefined;
-  return (visual?.scannedPages ?? 0) > 0;
-}
-
 /**
  * Process a file: extract content, chunk, generate embeddings, and store
  * This function is used both by the QStash job handler (production) and inline processing (development)
+ *
+ * One call may not finish a large file. It then queues another job, which
+ * carries on from the chunks this one saved (see staged-chunks.ts).
  */
 export async function processFile(params: {
   fileId: string;
 }): Promise<{ success: boolean; chunkCount: number }> {
   const { fileId } = params;
-  const startTime = new Date().toISOString();
+  const startedAt = Date.now();
   logInfo("File processing started", { fileId });
 
-  // Atomic status guard: only proceed if not already processing (per D-04, D-05).
-  // A file that already worked is marked as reprocessing, judged on the row's
-  // old status in the same statement, and keeps its old metadata: its chunks
-  // stay searchable until the new ones replace them, and it is restored if
-  // the run fails. Outside the `try`, so a claim that fails changes nothing.
-  const progress = {
-    stage: "downloading",
-    percentage: 0,
-    startedAt: startTime,
-    lastUpdatedAt: startTime,
+  const file = await claimFile(fileId);
+  if (!file) return { success: false, chunkCount: 0 };
+
+  // Kept if the run fails, so the next one does not start over.
+  let staged = file.metadata?.staged;
+  let embedded = 0;
+  try {
+    const ragService = createRAGService();
+    const resumable = await findResumable(fileId, staged);
+    if (resumable) {
+      staged = resumable;
+    } else {
+      const extracted = await extractChunks(file, ragService);
+      if (!extracted) return settleFailure(file, STORAGE_MISSING_ERROR, staged);
+      const saved = await stageChunks({
+        fileId,
+        ...extracted,
+        keepsCurrent: file.processingStatus === "completed",
+      });
+      if (!saved) return stopTakenOver(fileId);
+      staged = saved;
+    }
+
+    // Generate embeddings (40-90%), the slowest part.
+    embedded = await embedStagedChunks({
+      fileId,
+      staged,
+      // QStash cannot reach localhost, so development finishes in one run.
+      deadline:
+        env.NODE_ENV === "development" ? Infinity : startedAt + RUN_BUDGET_MS,
+      ragService,
+      openrouterClient: createOpenRouterClient(
+        env.OPENROUTER_API_KEY,
+        env.OPENAI_API_KEY,
+      ),
+    });
+
+    if (embedded >= staged.total) {
+      await updateProgress(fileId, "storing", 95, embedded, staged.total);
+      const isPublished = await publishStagedChunks(
+        fileId,
+        completedMetadata(staged, startedAt),
+      );
+      if (!isPublished) return stopTakenOver(fileId);
+
+      logInfo("File processing completed", {
+        fileId,
+        chunkCount: staged.total,
+      });
+      return { success: true, chunkCount: staged.total };
+    }
+  } catch (error) {
+    logError(error, "File processing failed", { fileId });
+
+    const isFinal = error instanceof VisionLimitError;
+    const settled = await settleFailure(
+      file,
+      sanitizeProcessingError(error),
+      staged,
+      { isFinal },
+    );
+    // Not retried; see VisionLimitError.
+    if (isFinal) return settled;
+    throw error;
+  }
+
+  // Outside the `try`: the file is waiting, not failed. If queueing throws,
+  // QStash delivers this job again, and that carries on instead.
+  if (!(await pauseRun(file, staged))) return stopTakenOver(fileId);
+  await publishFileProcessingJob({ fileId, userId: file.userId });
+  return { success: true, chunkCount: embedded };
+}
+
+function completedMetadata(
+  { total: chunkCount, visual }: StagedChunks,
+  startedAt: number,
+): FileMetadata {
+  const now = new Date().toISOString();
+  return {
+    chunkCount,
+    processedAt: now,
+    processingVersion: CURRENT_PROCESSING_VERSION,
+    ...(visual && { visual }),
+    processingProgress: {
+      stage: "storing",
+      percentage: 100,
+      currentChunk: chunkCount,
+      totalChunks: chunkCount,
+      startedAt: new Date(startedAt).toISOString(),
+      lastUpdatedAt: now,
+    },
   };
+}
+
+function stopTakenOver(fileId: string): { success: false; chunkCount: 0 } {
+  logInfo("File was deleted or taken over, stopping", { fileId });
+  return { success: false, chunkCount: 0 };
+}
+
+/**
+ * Mark the file as processing and return it as it was before, so a failed
+ * reprocess can put it back. Returns null when there is nothing to do.
+ */
+async function claimFile(fileId: string): Promise<UserFile | null> {
   const [file] = await db
+    .select()
+    .from(userFiles)
+    .where(eq(userFiles.id, fileId))
+    .limit(1);
+
+  if (!file) {
+    // File was deleted while job was queued - exit gracefully
+    logInfo("File not found (likely deleted), skipping processing", {
+      fileId,
+    });
+    return null;
+  }
+
+  const { metadata } = file;
+  const isUpToDate =
+    file.processingStatus === "completed" &&
+    metadata?.processingVersion === CURRENT_PROCESSING_VERSION;
+  if (isUpToDate) {
+    // QStash can deliver a job twice; the second must not start over.
+    logInfo("File already processed, skipping", { fileId });
+    return null;
+  }
+
+  // Atomic status guard: only proceed if not already processing (per D-04, D-05).
+  // A file that already worked is marked as reprocessing, so search keeps reading
+  // its chunks, and keeps its old metadata, so it can be put back if the run dies.
+  const now = new Date().toISOString();
+  const claimed = await db
     .update(userFiles)
     .set({
       processingStatus: "processing",
-      metadata: sql`jsonb_build_object('processingProgress', ${JSON.stringify(progress)}::jsonb)
-        || jsonb_strip_nulls(jsonb_build_object('repair', ${userFiles.metadata} -> 'repair'))
-        || CASE WHEN ${userFiles.processingStatus} = 'completed'
-          THEN jsonb_build_object('reprocessing', true, 'previous', coalesce(${userFiles.metadata}, '{}'::jsonb))
-          ELSE '{}'::jsonb END`,
+      metadata: {
+        processingProgress: {
+          stage: "downloading",
+          percentage: 0,
+          startedAt: now,
+          // A new file between two runs: do not send its progress bar back to 0.
+          ...(file.processingStatus === "pending" &&
+            metadata?.staged &&
+            metadata.processingProgress),
+          lastUpdatedAt: now,
+        },
+        ...(file.processingStatus === "completed" && {
+          reprocessing: true,
+          previous: metadata ?? {},
+        }),
+        ...(metadata?.repair && { repair: metadata.repair }),
+        ...(metadata?.staged && { staged: metadata.staged }),
+      },
     })
     .where(
       and(
         eq(userFiles.id, fileId),
         ne(userFiles.processingStatus, "processing"),
+        // Unchanged since the read above, so what a failure restores is current.
+        eq(userFiles.processingStatus, file.processingStatus),
       ),
     )
-    .returning();
+    .returning({ id: userFiles.id });
 
-  if (!file) {
-    logInfo("File deleted or already being processed, skipping", { fileId });
-    return { success: false, chunkCount: 0 };
+  if (claimed.length === 0) {
+    // Another job is already processing this file -- exit early
+    logInfo("File already being processed by another job, skipping", {
+      fileId,
+    });
+    return null;
   }
+  return file;
+}
+
+/** Download the file and split its text. Null when it is gone from storage. */
+async function extractChunks(
+  file: UserFile,
+  ragService: RagService,
+): Promise<ExtractedChunks | null> {
+  // Stage 1: Download file from storage (0-10%)
+  await updateProgress(file.id, "downloading", 5);
+  const downloaded = await downloadFileBuffer({
+    fileId: file.id,
+    storagePath: file.storagePath,
+  });
+  if (!downloaded.ok) return null;
+
+  // Stage 2: Extract text content (10-30%)
+  await updateProgress(file.id, "extracting", 10);
+  // A reprocess may leave a scan unread only if no earlier run transcribed one.
   const scansRequired =
-    !file.metadata?.reprocessing || hadTranscribedScans(file.metadata.previous);
+    file.processingStatus !== "completed" ||
+    (file.metadata?.visual?.scannedPages ?? 0) > 0;
+  const { chunks: pagedChunks, visual } = await withTimeout(
+    ragService.extractAndChunk(downloaded.buffer, file.fileType, {
+      vision: visionOptions(file.id, file.userId, { scansRequired }),
+    }),
+    EXTRACTION_TIMEOUT_MS,
+    `File extraction timed out after ${EXTRACTION_TIMEOUT_MS / 1000}s`,
+  );
 
-  try {
-    // Stage 1: Download file from storage (0-10%)
-    await updateProgress(fileId, "downloading", 5);
-
-    const downloaded = await downloadFileBuffer({
-      fileId,
-      storagePath: file.storagePath,
-    });
-    if (!downloaded.ok) {
-      return settleFailure(file, STORAGE_MISSING_ERROR);
-    }
-    const buffer = downloaded.buffer;
-
-    await updateProgress(fileId, "downloading", 10);
-
-    // Stage 2: Extract text content (10-30%)
-    await updateProgress(fileId, "extracting", 10);
-    const ragService = createRAGService();
-    const { chunks: pagedChunks, visual } = await withTimeout(
-      ragService.extractAndChunk(buffer, file.fileType, {
-        vision: visionOptions(fileId, file.userId, { scansRequired }),
-      }),
-      EXTRACTION_TIMEOUT_MS,
-      `File extraction timed out after ${EXTRACTION_TIMEOUT_MS / 1000}s`,
-    );
-    if (visual) logInfo("File vision step finished", { fileId, ...visual });
-    await updateProgress(fileId, "extracting", 30);
-
-    // Stage 3: Chunk text (30-40%)
-    await updateProgress(fileId, "chunking", 30);
-    const chunks = pagedChunks.map((c) => c.content);
-    await updateProgress(fileId, "chunking", 40, 0, pagedChunks.length);
-
-    // Stage 4: Generate embeddings (40-90%)
-    // This is the slowest part, so batch process and report progress
-    await updateProgress(fileId, "embedding", 40, 0, chunks.length);
-    const openrouterClient = createOpenRouterClient(
-      env.OPENROUTER_API_KEY,
-      env.OPENAI_API_KEY,
-    );
-
-    const embeddings = await embedChunksInBatches({
-      fileId,
-      chunks,
-      ragService,
-      openrouterClient,
-    });
-
-    // Stage 5: Store chunks with embeddings in database (90-100%)
-    await updateProgress(fileId, "storing", 90, chunks.length, chunks.length);
-    const chunkRecords = await Promise.all(
-      chunks.map(async (chunk, index) => {
-        const embedding = embeddings[index];
-        if (!embedding) {
-          throw new Error(`Missing embedding for chunk ${index}`);
-        }
-        return {
-          fileId,
-          chunkIndex: index,
-          content: chunk,
-          embedding,
-          tokenCount: await ragService.countTokens(chunk),
-          metadata:
-            pagedChunks[index]?.pageNumber != null
-              ? { pageNumber: pagedChunks[index]!.pageNumber }
-              : {},
-        };
-      }),
-    );
-
-    await updateProgress(fileId, "storing", 95, chunks.length, chunks.length);
-
-    // One transaction: search sees the old chunks or the new ones, never a
-    // file with none (or both). The file row goes first: its lock makes
-    // overlapping runs swap one at a time.
-    await db.transaction(async (tx) => {
-      await tx
-        .update(userFiles)
-        .set({
-          processingStatus: "completed",
-          metadata: {
-            chunkCount: chunks.length,
-            processedAt: new Date().toISOString(),
-            processingVersion: CURRENT_PROCESSING_VERSION,
-            ...(visual ? { visual } : {}),
-            processingProgress: {
-              stage: "storing",
-              percentage: 100,
-              currentChunk: chunks.length,
-              totalChunks: chunks.length,
-              startedAt: startTime,
-              lastUpdatedAt: new Date().toISOString(),
-            },
-          },
-        })
-        .where(eq(userFiles.id, fileId));
-      await tx.delete(fileChunks).where(eq(fileChunks.fileId, fileId));
-      await tx.insert(fileChunks).values(chunkRecords);
-    });
-
-    logInfo("File processing completed", {
-      fileId,
-      chunkCount: chunks.length,
-    });
-
-    return {
-      success: true,
-      chunkCount: chunks.length,
-    };
-  } catch (error) {
-    logError(error, "File processing failed", { fileId });
-
-    const isFinal = error instanceof VisionLimitError;
-    const settled = await settleFailure(file, sanitizeProcessingError(error), {
-      isFinal,
-    });
-    // Not retried; see VisionLimitError.
-    if (isFinal) return settled;
-    throw error;
+  if (visual) {
+    logInfo("File vision step finished", { fileId: file.id, ...visual });
   }
+
+  // Stage 3: Prepare the chunks (30-40%)
+  await updateProgress(file.id, "chunking", 30, 0, pagedChunks.length);
+  const chunks = await Promise.all(
+    pagedChunks.map(async ({ content, pageNumber }) => ({
+      content,
+      tokenCount: await ragService.countTokens(content),
+      metadata: pageNumber != null ? { pageNumber } : {},
+    })),
+  );
+  return { chunks, visual };
 }

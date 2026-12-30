@@ -223,9 +223,10 @@ export async function sweepStaleFiles(params: {
     );
     const dead = stale.filter((file) => !file.metadata?.reprocessing);
 
-    // Losing the attempts would let the repair job retry a file forever.
+    // Losing the attempts would let the repair job retry a file forever, and
+    // losing the saved chunks would make its next run start over.
     for (const { id, processingStatus, metadata } of dead) {
-      if (!metadata?.repair) continue;
+      if (!metadata?.repair && !metadata?.staged) continue;
       await db
         .update(userFiles)
         .set({
@@ -233,6 +234,7 @@ export async function sweepStaleFiles(params: {
           metadata: {
             error: staleFileError(processingStatus),
             repair: metadata.repair,
+            staged: metadata.staged,
           },
         })
         .where(
@@ -247,7 +249,10 @@ export async function sweepStaleFiles(params: {
     for (const status of IN_PROGRESS_STATUSES) {
       const ids = dead
         .filter(
-          (file) => file.processingStatus === status && !file.metadata?.repair,
+          ({ processingStatus, metadata }) =>
+            processingStatus === status &&
+            !metadata?.repair &&
+            !metadata?.staged,
         )
         .map((file) => file.id);
       if (ids.length === 0) continue;

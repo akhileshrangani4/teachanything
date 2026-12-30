@@ -163,10 +163,6 @@ export function buildTurnPrompts(args: {
   fallbackSystemPrompt: string;
   uiMessages: StudyUIMessage[];
 } {
-  // System prompts. The primary (agentic) prompt carries the grounding rule +
-  // study addendum when retrieval tools are on; otherwise it mirrors the static
-  // path (failure note prepended, no grounding rule) plus the study addendum.
-  // The fallback is the pure static prompt (no tools, no addendum).
   // History rows -> UIMessages. Built once here so the study-results note can be
   // derived from the full (pre-strip) history.
   const rawHistoryUiMessages = args.trimmedHistory.map(rowToUIMessage);
@@ -183,24 +179,20 @@ export function buildTurnPrompts(args: {
   const studyAddendum = args.modelCanUseTools
     ? buildStudyToolsAddendum(args.maxOutputTokens, args.useRetrievalTools)
     : "";
-  const primarySystemPrompt =
-    (args.useRetrievalTools
-      ? args.chatbotSystemPrompt +
-        args.ragResult.fileManifest +
-        args.ragResult.contextText +
-        buildGroundingRule(Boolean(args.ragResult.contextText)) +
-        studyAddendum
-      : args.ragResult.ragFailureNote +
-        args.chatbotSystemPrompt +
-        args.ragResult.fileManifest +
-        args.ragResult.contextText +
-        studyAddendum) + studyResultsNote;
-  const fallbackSystemPrompt =
+  // System prompts. The primary (agentic) prompt is the static one plus the
+  // grounding rule when retrieval tools are on, and the study addendum.
+  // The fallback is the pure static prompt (no tools, no addendum).
+  const basePrompt =
     args.ragResult.ragFailureNote +
     args.chatbotSystemPrompt +
     args.ragResult.fileManifest +
-    args.ragResult.contextText +
-    studyResultsNote;
+    args.ragResult.contextText;
+  const groundingRule = args.useRetrievalTools
+    ? buildGroundingRule(Boolean(args.ragResult.contextText))
+    : "";
+  const primarySystemPrompt =
+    basePrompt + groundingRule + studyAddendum + studyResultsNote;
+  const fallbackSystemPrompt = basePrompt + studyResultsNote;
 
   // History -> ModelMessages, then append the new message. A non-tool model
   // (e.g. the bot was switched after a quiz was persisted) must not receive

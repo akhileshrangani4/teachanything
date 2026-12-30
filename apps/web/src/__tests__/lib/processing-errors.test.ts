@@ -3,7 +3,10 @@ import {
   VISION_LIMIT_MESSAGES,
   VisionLimitError,
 } from "@teachanything/ai/visual-content";
-import { sanitizeProcessingError } from "@/lib/processing-error";
+import {
+  AI_QUOTA_ERROR,
+  sanitizeProcessingError,
+} from "@/lib/processing-error";
 
 /**
  * Every message a file owner can be shown when processing fails.
@@ -176,6 +179,16 @@ describe("sanitizeProcessingError on provider failures", () => {
     expect(out).toContain("out of quota");
     expect(out).toContain("not a problem with your file");
     expect(out).not.toBe("File processing failed due to an internal error");
+  });
+
+  it("names a reached spend limit, so the repair job tries the file again", () => {
+    // Seen in production. The generic fallback is not retried on its own.
+    const out = sanitizeProcessingError(
+      new Error(
+        "Failed after 3 attempts. Last error: Your project has reached its configured enforced spend limit. Update your limit at https://platform.openai.com/settings/proj_example/limits.",
+      ),
+    );
+    expect(out).toBe(AI_QUOTA_ERROR);
   });
 
   it("names a rejected key without leaking it", () => {
