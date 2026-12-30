@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.46.1](https://github.com/akhileshrangani4/teachanything/compare/v1.46.0...v1.46.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **ai:** load the tokenizer once instead of once per chunk ([#628](https://github.com/akhileshrangani4/teachanything/issues/628)) ([9e0057f](https://github.com/akhileshrangani4/teachanything/commit/9e0057f447b009cb8f6c938f833a96d90076539f))
+
 ## [1.46.0](https://github.com/akhileshrangani4/teachanything/compare/v1.45.0...v1.46.0) (2026-12-30)
 
 
