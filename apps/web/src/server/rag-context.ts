@@ -7,14 +7,14 @@ import {
   crawlSources,
 } from "@teachanything/db/schema";
 import { hybridSearch } from "./hybrid-search";
+import { embedQuery } from "./query-embedding";
 import { sourceDisplayName } from "@/lib/message-sources";
 import { formatPassage } from "./format-passage";
 import {
   createOpenRouterClient,
-  EMBEDDING_MODEL,
   type OpenRouterClient,
 } from "@teachanything/ai";
-import { logError, logInfo, logWarn } from "@/lib/logger";
+import { logInfo } from "@/lib/logger";
 import type { db as dbType } from "@teachanything/db";
 import type { RagTiming } from "@/server/chat/turn-timing";
 import { isSearchableFile } from "@/server/searchable-files";
@@ -44,6 +44,7 @@ export interface RAGContextResult {
   }>;
   ragUsed: boolean;
   fileManifest: string;
+  /** Set when this turn can only search by keyword, empty otherwise. */
   ragFailureNote: string;
   // File IDs the chat router needs to build retrieval tools for the agentic
   // path. Empty when the chatbot has no completed (enabled) files.
@@ -54,6 +55,19 @@ export interface RAGContextResult {
 }
 
 /**
+ * Tells the model what a keyword-only search can and cannot show, so that it
+ * neither ignores the passages it has nor reads a miss as "not in the files".
+ */
+const KEYWORD_ONLY_NOTE =
+  "[SYSTEM NOTICE: Document search is limited right now because of a technical issue. " +
+  "It only matches the words used, so it can miss passages that say the same thing " +
+  "differently, and some passages it finds may be unrelated. Use the ones that answer " +
+  "the question. If none do, you MUST tell the user that document search is limited at " +
+  "the moment and may have missed it, and suggest asking with a specific term from the " +
+  "document or trying again later. Do not claim the documents do not cover it, and do " +
+  "not guess what they say.]\n\n";
+
+/**
  * Build RAG context for a chatbot message.
  *
  * Queries completed files, builds a file manifest with anti-hallucination
@@ -61,7 +75,8 @@ export interface RAGContextResult {
  * (vector + full-text, RRF-fused) the agentic tools use, and formats
  * chunk context with source attribution.
  *
- * Returns fileManifest even when embedding fails (file awareness without RAG).
+ * When the query cannot be embedded, it searches by keyword only and says so in
+ * `ragFailureNote`.
  */
 export async function buildRAGContext(
   params: BuildRAGContextParams,
@@ -150,59 +165,11 @@ export async function buildRAGContext(
     createOpenRouterClient(params.openrouterApiKey, params.openaiApiKey);
 
   const embeddingStart = Date.now();
-  const queryEmbedding = await aiClient
-    .generateEmbedding(params.message)
-    .catch((error) => {
-      logError(
-        error,
-        "Failed to generate embeddings - continuing without RAG",
-        { chatbotId: params.chatbotId },
-      );
-      return null;
-    });
+  const queryEmbedding = await embedQuery(aiClient, params.message, {
+    chatbotId: params.chatbotId,
+  });
   if (params.timing) params.timing.embeddingMs = Date.now() - embeddingStart;
-  let ragFailureNote = "";
-
-  if (!queryEmbedding) {
-    ragFailureNote =
-      "[SYSTEM NOTICE: Document search is temporarily unavailable due to a technical issue. " +
-      "You MUST inform the user that you cannot search their uploaded documents right now. " +
-      "Respond using only your general knowledge. Do not reference, quote, or guess about " +
-      "content from uploaded files.]\n\n";
-    logWarn("RAG context degraded - continuing without document search", {
-      chatbotId: params.chatbotId,
-    });
-    return {
-      contextText: "",
-      sources: [],
-      ragUsed: false,
-      fileManifest,
-      ragFailureNote,
-      fileIds,
-      chunkIds: [],
-    };
-  }
-
-  // 4b. Validate embedding dimensions and values (defense-in-depth)
-  if (
-    queryEmbedding.length !== EMBEDDING_MODEL.dimensions ||
-    queryEmbedding.some((v) => !Number.isFinite(v))
-  ) {
-    logWarn("Invalid query embedding received", {
-      chatbotId: params.chatbotId,
-      dimensions: queryEmbedding.length,
-      expectedDimensions: EMBEDDING_MODEL.dimensions,
-    });
-    return {
-      contextText: "",
-      sources: [],
-      ragUsed: false,
-      fileManifest,
-      ragFailureNote: "",
-      fileIds,
-      chunkIds: [],
-    };
-  }
+  const ragFailureNote = queryEmbedding ? "" : KEYWORD_ONLY_NOTE;
 
   // 5. Hybrid retrieval (vector + FTS, RRF-fused). Same retriever
   // the agentic search_documents tool uses, so both chat paths share one
@@ -229,7 +196,7 @@ export async function buildRAGContext(
       sources: [],
       ragUsed: false,
       fileManifest,
-      ragFailureNote: "",
+      ragFailureNote,
       fileIds,
       chunkIds: [],
     };
@@ -256,24 +223,21 @@ export async function buildRAGContext(
       })
       .join("\n\n");
 
-  // 7. Compute ragUsed
-  const ragUsed = queryEmbedding !== null && sources.length > 0;
-
   logInfo("RAG context built", {
     chatbotId: params.chatbotId,
     fileCount: fileIds.length,
     chunkCount: relevantChunks.length,
     chunkLimit: effectiveChunkLimit,
-    ragUsed,
+    isKeywordOnly: queryEmbedding === null,
   });
 
-  // 8. Return result
+  // 7. Return result
   return {
     contextText,
     sources,
-    ragUsed,
+    ragUsed: true,
     fileManifest,
-    ragFailureNote: "",
+    ragFailureNote,
     fileIds,
     chunkIds: relevantChunks.map((chunk) => chunk.chunkId),
   };
