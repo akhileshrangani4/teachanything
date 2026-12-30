@@ -84,7 +84,7 @@ describe("describeToolActivity", () => {
     );
   });
   it("never throws on missing input and uses a generic fallback", () => {
-    expect(describeToolActivity("done", undefined, t)).toBe("Working…");
+    expect(describeToolActivity("unknown_tool", undefined, t)).toBe("Working…");
     expect(describeToolActivity("unknown_tool", null, t)).toBe("Working…");
   });
 });

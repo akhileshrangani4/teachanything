@@ -214,10 +214,6 @@ async function runTurn(
   const toolPassages: TurnArgs["toolPassages"] = [];
   const retrievalTools = {
     search_documents: searchTool(toolSources, toolPassages),
-    done: tool({
-      description: "final answer",
-      inputSchema: z.object({ answer: z.string() }),
-    }),
   };
   const state: TurnState = {
     finalSources: [],

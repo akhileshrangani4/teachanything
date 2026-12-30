@@ -1,11 +1,7 @@
 import { logWarn } from "@/lib/logger";
 import { producedRenderableQuiz } from "./study-tools";
 import { withFirstTextTimer } from "./turn-timing";
-import {
-  runPrimaryTurn,
-  salvageTruncatedQuizzes,
-  writeDoneAnswerAsText,
-} from "./primary-turn";
+import { runPrimaryTurn, salvageTruncatedQuizzes } from "./primary-turn";
 import { cutOffMidSearch, primaryTurnFailed } from "./turn-end";
 import {
   answerWithFallback,
@@ -74,10 +70,6 @@ export async function executeTurn(args: TurnArgs): Promise<void> {
   const turnText = stepsText.trim() ? stepsText : primaryText;
 
   const allToolCalls = primarySteps.flatMap((s) => s.toolCalls ?? []);
-  const doneCall = allToolCalls.find((tc) => tc.toolName === "done");
-  const doneInput = doneCall?.input as { answer?: unknown } | undefined;
-  const doneAnswer =
-    typeof doneInput?.answer === "string" ? doneInput.answer : undefined;
   // Only a quiz the client can render (as written, or after repair) counts
   // as a visible answer; one that renders as an error must not suppress the
   // fallback below.
@@ -94,8 +86,6 @@ export async function executeTurn(args: TurnArgs): Promise<void> {
     },
   );
 
-  writeDoneAnswerAsText(writer, turnText, doneAnswer);
-
   // Text from a turn cut off mid-search is the model's preamble to a tool
   // call, not an answer (see cutOffMidSearch).
   const end = {
@@ -105,7 +95,6 @@ export async function executeTurn(args: TurnArgs): Promise<void> {
   };
   const hasVisibleAnswer =
     (Boolean(turnText.trim()) && !cutOffMidSearch(end)) ||
-    Boolean(doneAnswer?.trim()) ||
     producedQuiz ||
     salvagedTruncatedQuiz;
 

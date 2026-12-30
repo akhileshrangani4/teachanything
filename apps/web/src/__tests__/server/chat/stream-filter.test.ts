@@ -67,7 +67,7 @@ describe("stripRetrievalOutputs", () => {
       {
         type: "tool-input-error",
         toolCallId: "c3",
-        toolName: "done",
+        toolName: "get_page",
         errorText: "bad",
       },
       { type: "tool-output-error", toolCallId: "c3", errorText: "raw" },
@@ -160,9 +160,13 @@ describe("recordTurnChunk", () => {
     expect(tail.stepStartedSearch).toBe(true);
   });
 
-  it("does not count `done` as a search", () => {
+  it("does not count a quiz as a search", () => {
     const { tail } = record(
-      step({ type: "tool-input-start", toolCallId: "c1", toolName: "done" }),
+      step({
+        type: "tool-input-start",
+        toolCallId: "c1",
+        toolName: "showQuiz",
+      }),
     );
     expect(tail.stepStartedSearch).toBe(false);
   });

@@ -52,7 +52,7 @@ export type StreamTail = {
   errorAfterLastStep: boolean;
   /** Text the most recent step streamed. */
   stepText: string;
-  /** The most recent step began a retrieval call (`done` aside). */
+  /** The most recent step began a retrieval call. */
   stepStartedSearch: boolean;
   /** The most recent step reached `finish-step`. */
   stepFinished: boolean;
@@ -107,7 +107,7 @@ export function recordTurnChunk(
     case "tool-input-start":
     case "tool-input-available":
     case "tool-input-error":
-      if (isRetrievalToolName(chunk.toolName) && chunk.toolName !== "done") {
+      if (isRetrievalToolName(chunk.toolName)) {
         tail.stepStartedSearch = true;
       }
       if (

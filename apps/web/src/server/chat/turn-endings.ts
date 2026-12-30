@@ -148,9 +148,8 @@ export function recordSources(
 
 /**
  * Empty-response safety net (#357): a tool-capable turn produced no
- * user-visible answer in ANY step (cut off mid-search, `done` with an empty
- * answer, an invalid-only quiz, or a study-only bot that emitted neither text
- * nor a valid quiz). Gated by the caller on `modelCanUseTools` -- not
+ * user-visible answer in ANY step (cut off mid-search, an invalid-only quiz,
+ * or a study-only bot that emitted neither text nor a valid quiz). Gated by the caller on `modelCanUseTools` -- not
  * `useRetrievalTools` -- so the study-only path (zero files, or RAG unhealthy)
  * is covered too. Answer with a static, no-tools turn so the user always gets
  * an answer instead of a stuck, empty stream. A held primary error is dropped
