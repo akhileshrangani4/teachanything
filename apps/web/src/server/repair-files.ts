@@ -45,7 +45,11 @@ import { publishFileProcessingJob } from "./qstash";
 export const MAX_REPAIR_ATTEMPTS = 5;
 const RETRY_AFTER = "6 hours";
 
-const UPLOADS_PER_RUN = 20;
+/**
+ * Low, because they all run at once: 16 together saturated the database, so
+ * most hit the job's time limit and the page repairs stalled with them.
+ */
+const UPLOADS_PER_RUN = 3;
 const PAGES_PER_RUN = 300;
 /** Same as one crawl's share of the queue, to go easy on the database. */
 const PAGES_AT_ONCE = 3;
@@ -128,7 +132,8 @@ async function repairUploads(): Promise<number> {
       metadata: sql`jsonb_build_object(
         'repair', ${nextAttempt(uploadRepair)},
         'processingProgress', jsonb_build_object(
-          'stage', 'downloading', 'percentage', 0, 'startedAt', now(), 'lastUpdatedAt', now()))`,
+          'stage', 'downloading', 'percentage', 0, 'startedAt', now(), 'lastUpdatedAt', now()))
+        || jsonb_strip_nulls(jsonb_build_object('staged', ${userFiles.metadata} -> 'staged'))`,
     })
     .where(
       and(

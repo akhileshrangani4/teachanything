@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.46.0](https://github.com/akhileshrangani4/teachanything/compare/v1.45.0...v1.46.0) (2026-12-30)
+
+
+### Features
+
+* **files:** process large files over several jobs ([#626](https://github.com/akhileshrangani4/teachanything/issues/626)) ([5c5d6bd](https://github.com/akhileshrangani4/teachanything/commit/5c5d6bd767614cd337bb47ca87c86362d197be96))
+
+
+### Bug Fixes
+
+* **files:** recognize OpenAI's spend limit error so files are retried ([#623](https://github.com/akhileshrangani4/teachanything/issues/623)) ([6ce5740](https://github.com/akhileshrangani4/teachanything/commit/6ce57403e6af037026288e4b32209f35f46f7352))
+* **files:** repair fewer uploads at once ([#624](https://github.com/akhileshrangani4/teachanything/issues/624)) ([8db42e4](https://github.com/akhileshrangani4/teachanything/commit/8db42e43771af7f2fd26a60a1db9e4a565eb5268))
+
 ## [1.45.0](https://github.com/akhileshrangani4/teachanything/compare/v1.44.0...v1.45.0) (2026-12-30)
 
 

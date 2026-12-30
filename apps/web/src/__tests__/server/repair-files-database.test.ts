@@ -205,6 +205,21 @@ describeWithDatabase("repairFiles (needs TEST_DATABASE_URL)", () => {
     });
   });
 
+  it("lets an upload carry on from the chunks it had saved", async () => {
+    const staged = { from: 0, total: 900, version: 2 };
+    const fileId = await upload({
+      processingStatus: "failed",
+      metadata: { error: AI_QUOTA_ERROR, staged },
+    });
+
+    await repairFiles();
+
+    expect((await getFile(fileId)).metadata).toMatchObject({
+      repair: { attempts: 1 },
+      staged,
+    });
+  });
+
   it("picks up an upload whose worker died, without its owner around", async () => {
     const fileId = await upload({
       processingStatus: "processing",

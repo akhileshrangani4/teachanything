@@ -160,16 +160,18 @@ function settleOnItsOwn({
   if (metadata?.reprocessing) {
     return {
       processingStatus: "completed",
-      metadata: metadata.previous ?? {},
+      metadata: { ...metadata.previous, staged: metadata.staged },
     };
   }
-  // Losing the attempts would let the repair job retry this file forever.
-  if (metadata?.repair) {
+  // Losing the attempts would let the repair job retry this file forever, and
+  // losing the saved chunks would make its next run start over.
+  if (metadata?.repair || metadata?.staged) {
     return {
       processingStatus: "failed",
       metadata: {
         error: staleFileError(processingStatus),
         repair: metadata.repair,
+        staged: metadata.staged,
       },
     };
   }

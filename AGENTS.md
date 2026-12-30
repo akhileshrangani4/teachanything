@@ -243,7 +243,13 @@ await ctx.db.delete(chatbots).where(eq(chatbots.id, id));
 2. Client uploads directly to Supabase Storage
 3. Client calls `files.finalizeUpload`
 4. Server publishes QStash job to `/api/jobs/process-file`
-5. Job: download → extract text → chunk → embed → store in pgvector
+5. Job: download → extract text → chunk → store → embed in batches → publish
+
+New chunks are _staged_ (`file-processor/staged-chunks.ts`): search leaves them
+out until every one is embedded, then they replace the old ones in one
+transaction. A job that runs out of time queues another, which carries on from
+the saved chunks. Any new query on `file_chunks` that serves chat needs
+`isLiveChunk` from `server/searchable-files.ts`.
 
 ## 11. Rate Limiting
 

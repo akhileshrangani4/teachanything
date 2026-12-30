@@ -27,17 +27,23 @@
  *              API at https://platform.openai.com/settings/organization/billing/."
  *   type/code: insufficient_quota / credit_balance_exhausted
  *
- * So `no credits remaining` and `incorrect api key` are the patterns that do the
- * work here. `exceeded your current quota` covers OpenAI's other, older wording
- * for the same condition. The bare `insufficient_quota` / `credit_balance_exhausted`
- * / `invalid_api_key` codes are kept for a caller that hands over a full
- * response body rather than just the message; they will not match `.message`.
+ * and, with credit in the account, once the project's own monthly limit was hit:
+ *
+ *   message:  "Your project has reached its configured enforced spend limit.
+ *              Update your limit at https://platform.openai.com/settings/..."
+ *
+ * So `no credits remaining`, `spend limit` and `incorrect api key` are the
+ * patterns that do the work here. `exceeded your current quota` covers OpenAI's
+ * other, older wording for the same condition. The bare `insufficient_quota` /
+ * `credit_balance_exhausted` / `invalid_api_key` codes are kept for a caller that
+ * hands over a full response body rather than just the message; they will not
+ * match `.message`.
  *
  * Auth failures belong here for the same reason as quota: a revoked or wrong key
  * is not going to become valid four seconds later.
  */
 export function isPermanentProviderError(errorMessage: string): boolean {
-  return /insufficient_quota|credit_balance_exhausted|billing_hard_limit_reached|no credits remaining|exceeded your current quota|invalid_api_key|incorrect api key/i.test(
+  return /insufficient_quota|credit_balance_exhausted|billing_hard_limit_reached|no credits remaining|exceeded your current quota|spend limit|invalid_api_key|incorrect api key/i.test(
     errorMessage,
   );
 }
