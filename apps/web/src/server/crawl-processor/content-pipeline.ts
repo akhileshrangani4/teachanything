@@ -78,6 +78,21 @@ async function markPageBlocked(
     .where(eq(crawledPages.id, crawledPageId));
 }
 
+/**
+ * Whether the page's file is still searchable. A page can keep its content hash
+ * after its file failed and lost its chunks, and skipping that page as
+ * unchanged would leave it empty for good.
+ */
+async function hasSearchableFile(userFileId: string | null): Promise<boolean> {
+  if (!userFileId) return false;
+  const [file] = await db
+    .select({ status: userFiles.processingStatus })
+    .from(userFiles)
+    .where(eq(userFiles.id, userFileId))
+    .limit(1);
+  return file?.status === "completed";
+}
+
 export async function processCrawlPage(params: {
   crawledPageId: string;
 }): Promise<void> {
@@ -194,7 +209,11 @@ export async function processCrawlPage(params: {
       return;
     }
 
-    if (page.contentHash && page.contentHash === pageContent.contentHash) {
+    if (
+      page.contentHash &&
+      page.contentHash === pageContent.contentHash &&
+      (await hasSearchableFile(claimedUserFileId))
+    ) {
       await db
         .update(crawledPages)
         .set({ status: "skipped", updatedAt: new Date() })
