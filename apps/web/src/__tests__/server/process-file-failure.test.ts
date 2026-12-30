@@ -3,21 +3,20 @@
  *
  * Every chat can reprocess a file that already works. These pin down that a
  * reprocess which fails, for example because the embedding provider is out of
- * credit, leaves the file exactly as searchable as it was.
+ * credit, leaves the file exactly as searchable as it was, and that a file too
+ * large for one job is handed to the next. The SQL behind the saved chunks is
+ * covered by process-large-file-database.test.ts.
  */
 import { jest, describe, it, expect, beforeEach } from "@jest/globals";
 
 process.env.SKIP_ENV_VALIDATION = "1";
 process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test";
 
-const { fileChunks } = await import("@teachanything/db/schema");
-
 type Row = Record<string, unknown>;
 
 /** The one file and its chunks, standing in for the database. */
 let file: Row;
 let chunks: Row[];
-let failChunkInsert: boolean;
 
 /** Awaiting it, or calling a builder method, runs `effect` once. */
 function query(effect: () => Row[]) {
@@ -41,33 +40,21 @@ const db = {
         return [{ id: file.id }];
       }),
   }),
-  delete: (table: unknown) =>
-    query(() => {
-      if (table === fileChunks) chunks = [];
-      return [];
-    }),
-  insert: () => ({
-    values: (values: Row[]) =>
-      query(() => {
-        if (failChunkInsert) throw new Error("connection lost");
-        chunks = [...chunks, ...values];
-        return [];
-      }),
-  }),
-  transaction: async (run: (tx: unknown) => Promise<void>) => {
-    const before = { file, chunks };
-    try {
-      await run(db);
-    } catch (error) {
-      ({ file, chunks } = before);
-      throw error;
-    }
-  },
 };
+
+const STAGED = { from: 1, total: 100, version: 2 };
+type Staged = typeof STAGED;
+type NewChunks = { chunks: Row[] };
 
 const mockDownload =
   jest.fn<() => Promise<{ ok: true; buffer: Buffer } | { ok: false }>>();
-const mockEmbed = jest.fn<() => Promise<number[][]>>();
+/** Returns how many of the staged chunks are embedded. */
+const mockEmbed = jest.fn<(params: { staged: Staged }) => Promise<number>>();
+const mockStage = jest.fn<(params: NewChunks) => Promise<Staged | null>>();
+const mockFindResumable =
+  jest.fn<(fileId: string, staged?: Staged) => Promise<Staged | null>>();
+const mockPublish = jest.fn<(id: string, metadata: Row) => Promise<boolean>>();
+const mockQueue = jest.fn<(job: Row) => Promise<void>>();
 
 jest.unstable_mockModule("@teachanything/db", () => ({ db }));
 jest.unstable_mockModule("@/lib/env", () => ({ env: {} }));
@@ -79,7 +66,15 @@ jest.unstable_mockModule("@/server/file-processor/storage-download", () => ({
   downloadFileBuffer: mockDownload,
 }));
 jest.unstable_mockModule("@/server/file-processor/embedding", () => ({
-  embedChunksInBatches: mockEmbed,
+  embedStagedChunks: mockEmbed,
+}));
+jest.unstable_mockModule("@/server/file-processor/staged-chunks", () => ({
+  findResumable: mockFindResumable,
+  stageChunks: mockStage,
+  publishStagedChunks: mockPublish,
+}));
+jest.unstable_mockModule("@/server/qstash", () => ({
+  publishFileProcessingJob: mockQueue,
 }));
 jest.unstable_mockModule("@teachanything/ai", () => ({
   createOpenRouterClient: () => ({}),
@@ -102,21 +97,37 @@ beforeEach(() => {
     id: "file-1",
     processingStatus: "completed",
     metadata: OLD_METADATA,
+    userId: "user-1",
     storagePath: "user-1/file-1",
     fileType: "application/pdf",
   };
   chunks = OLD_CHUNKS;
-  failChunkInsert = false;
   mockDownload.mockReset().mockResolvedValue({
     ok: true,
     buffer: Buffer.from("pdf"),
   });
-  mockEmbed.mockReset().mockResolvedValue([[0.1]]);
+  let saved: Row[] = [];
+  mockStage.mockReset().mockImplementation(async (params) => {
+    saved = params.chunks;
+    file = { ...file, metadata: { ...(file.metadata as Row), staged: STAGED } };
+    return STAGED;
+  });
+  mockFindResumable
+    .mockReset()
+    .mockImplementation(async (_id, staged) => staged ?? null);
+  mockEmbed.mockReset().mockResolvedValue(STAGED.total);
+  mockPublish.mockReset().mockImplementation(async (_id, metadata) => {
+    file = { ...file, processingStatus: "completed", metadata };
+    chunks = saved;
+    return true;
+  });
+  mockQueue.mockReset().mockResolvedValue(undefined);
 });
 
-function expectFileUnchanged() {
+/** `staged` is what the failed run had saved, which search leaves out. */
+function expectFileUnchanged(staged?: Staged) {
   expect(file.processingStatus).toBe("completed");
-  expect(file.metadata).toEqual(OLD_METADATA);
+  expect(file.metadata).toEqual({ ...OLD_METADATA, staged });
   expect(chunks).toEqual(OLD_CHUNKS);
 }
 
@@ -124,9 +135,13 @@ describe("reprocessing a file that already works", () => {
   it("replaces the old chunks when it succeeds", async () => {
     await expect(processFile({ fileId: "file-1" })).resolves.toEqual({
       success: true,
-      chunkCount: 1,
+      chunkCount: STAGED.total,
     });
 
+    expect(mockStage).toHaveBeenCalledWith(
+      expect.objectContaining({ keepsCurrent: true }),
+    );
+    expect(mockQueue).not.toHaveBeenCalled();
     expect(file.processingStatus).toBe("completed");
     expect(file.metadata).toMatchObject({ processingVersion: 2 });
     expect(chunks).toEqual([
@@ -141,7 +156,7 @@ describe("reprocessing a file that already works", () => {
     let during: { file: Row; chunks: Row[] } | undefined;
     mockEmbed.mockImplementation(async () => {
       during = { file, chunks };
-      return [[0.1]];
+      return STAGED.total;
     });
 
     await processFile({ fileId: "file-1" });
@@ -161,11 +176,11 @@ describe("reprocessing a file that already works", () => {
       "no credits",
     );
 
-    expectFileUnchanged();
+    expectFileUnchanged(STAGED);
   });
 
   it("keeps the file as it was when saving the new chunks fails", async () => {
-    failChunkInsert = true;
+    mockStage.mockRejectedValue(new Error("connection lost"));
 
     await expect(processFile({ fileId: "file-1" })).rejects.toThrow(
       "connection lost",
@@ -201,7 +216,86 @@ describe("processing a new upload", () => {
     );
 
     expect(file.processingStatus).toBe("failed");
-    expect(file.metadata).toEqual({ error: expect.any(String) });
+    expect(file.metadata).toEqual({
+      error: expect.any(String),
+      staged: STAGED,
+    });
     expect(chunks).toEqual([]);
   });
+});
+
+describe("a file too large for one job", () => {
+  beforeEach(() => mockEmbed.mockResolvedValue(60));
+
+  it("queues a new upload's next job and leaves it waiting", async () => {
+    file = { ...file, processingStatus: "pending", metadata: {} };
+
+    await expect(processFile({ fileId: "file-1" })).resolves.toEqual({
+      success: true,
+      chunkCount: 60,
+    });
+
+    expect(mockQueue).toHaveBeenCalledWith({
+      fileId: "file-1",
+      userId: "user-1",
+    });
+    expect(mockPublish).not.toHaveBeenCalled();
+    expect(file).toMatchObject({
+      processingStatus: "pending",
+      metadata: { staged: STAGED },
+    });
+  });
+
+  it("keeps a file that already works searchable between jobs", async () => {
+    await processFile({ fileId: "file-1" });
+
+    expect(mockQueue).toHaveBeenCalledTimes(1);
+    expect(chunks).toEqual(OLD_CHUNKS);
+    expect(file.processingStatus).toBe("completed");
+    expect(file.metadata).toEqual({
+      ...OLD_METADATA,
+      staged: STAGED,
+      reprocessQueuedAt: expect.not.stringMatching(
+        OLD_METADATA.reprocessQueuedAt,
+      ),
+    });
+  });
+
+  it("carries on from the saved chunks without reading the file again", async () => {
+    file = {
+      ...file,
+      processingStatus: "pending",
+      metadata: { staged: STAGED },
+    };
+    mockEmbed.mockResolvedValue(STAGED.total);
+
+    await processFile({ fileId: "file-1" });
+
+    expect(mockDownload).not.toHaveBeenCalled();
+    expect(mockStage).not.toHaveBeenCalled();
+    expect(file.processingStatus).toBe("completed");
+  });
+
+  it("stays waiting, not failed, when the next job cannot be queued", async () => {
+    file = { ...file, processingStatus: "pending", metadata: {} };
+    mockQueue.mockRejectedValue(new Error("queue is down"));
+
+    // Thrown, so QStash delivers this job again and that one carries on.
+    await expect(processFile({ fileId: "file-1" })).rejects.toThrow(
+      "queue is down",
+    );
+
+    expect(file.processingStatus).toBe("pending");
+  });
+});
+
+it("does not start over when a finished file's job is delivered again", async () => {
+  file = { ...file, metadata: { processingVersion: 2 } };
+
+  await expect(processFile({ fileId: "file-1" })).resolves.toEqual({
+    success: false,
+    chunkCount: 0,
+  });
+
+  expect(mockDownload).not.toHaveBeenCalled();
 });

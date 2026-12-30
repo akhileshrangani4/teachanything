@@ -51,7 +51,11 @@ export const retryProcedure = protectedProcedure
           .update(userFiles)
           .set({
             processingStatus: "completed",
-            metadata: file.metadata.previous ?? {},
+            // Search must keep leaving out the chunks the run had saved.
+            metadata: {
+              ...file.metadata.previous,
+              staged: file.metadata.staged,
+            },
           })
           .where(
             and(

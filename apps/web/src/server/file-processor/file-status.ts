@@ -10,6 +10,8 @@ import { logInfo, logError } from "@/lib/logger";
  */
 export const CURRENT_PROCESSING_VERSION = 2;
 
+export type FileMetadata = NonNullable<typeof userFiles.$inferSelect.metadata>;
+
 /**
  * Settle a run that did not finish. The atomic guard has already flipped the row
  * to `processing`, so it needs a terminal status: otherwise it stays claimed, and
@@ -19,6 +21,9 @@ export const CURRENT_PROCESSING_VERSION = 2;
  * being reprocessed and its chunks are untouched, so it goes back to how it was
  * and stays searchable. Its old version and `reprocessQueuedAt` come back too, so
  * the lazy reprocess tries again later. Any other file is marked `failed`.
+ *
+ * `staged` is what the run had saved so far. Both keep it: the next run carries
+ * on from there, and search must know which chunks to leave out.
  */
 export async function settleFailure(
   file: Pick<
@@ -26,6 +31,7 @@ export async function settleFailure(
     "id" | "processingStatus" | "metadata"
   >,
   reason: string,
+  staged?: FileMetadata["staged"],
 ): Promise<{ success: false; chunkCount: 0 }> {
   const wasCompleted = file.processingStatus === "completed";
   try {
@@ -33,13 +39,26 @@ export async function settleFailure(
       .update(userFiles)
       .set(
         wasCompleted
-          ? { processingStatus: "completed", metadata: file.metadata }
+          ? {
+              processingStatus: "completed",
+              metadata: { ...file.metadata, staged },
+            }
           : {
               processingStatus: "failed",
-              metadata: { error: reason, repair: file.metadata?.repair },
+              metadata: {
+                error: reason,
+                repair: file.metadata?.repair,
+                staged,
+              },
             },
       )
-      .where(eq(userFiles.id, file.id));
+      // Not once another run has finished the file or taken it over.
+      .where(
+        and(
+          eq(userFiles.id, file.id),
+          eq(userFiles.processingStatus, "processing"),
+        ),
+      );
     if (wasCompleted) {
       logInfo("Reprocess failed, kept the existing chunks", {
         fileId: file.id,
@@ -53,6 +72,43 @@ export async function settleFailure(
     });
   }
   return { success: false, chunkCount: 0 };
+}
+
+/**
+ * Leave a file that needs another run as that run expects it: waiting, or, if
+ * it already worked, `completed` and searchable. Returns false when the file
+ * was deleted or taken off this run, so there is nothing to continue.
+ */
+export async function pauseRun(
+  file: Pick<
+    typeof userFiles.$inferSelect,
+    "id" | "processingStatus" | "metadata"
+  >,
+  staged: FileMetadata["staged"],
+): Promise<boolean> {
+  const paused = await db
+    .update(userFiles)
+    .set(
+      file.processingStatus === "completed"
+        ? {
+            processingStatus: "completed",
+            metadata: {
+              ...file.metadata,
+              staged,
+              // Its next job is queued already, so chats need not queue one.
+              reprocessQueuedAt: new Date().toISOString(),
+            },
+          }
+        : { processingStatus: "pending" },
+    )
+    .where(
+      and(
+        eq(userFiles.id, file.id),
+        eq(userFiles.processingStatus, "processing"),
+      ),
+    )
+    .returning({ id: userFiles.id });
+  return paused.length > 0;
 }
 
 /**

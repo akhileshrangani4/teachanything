@@ -6,6 +6,7 @@ import type { db as DbType } from "@teachanything/db";
 import type { OpenRouterClient } from "@teachanything/ai/openrouter";
 import { hybridSearch, type HybridChunk } from "./hybrid-search";
 import { embedQuery } from "./query-embedding";
+import { isLiveChunk } from "./searchable-files";
 import { sourceDisplayName } from "@/lib/message-sources";
 import {
   searchDocumentsInput,
@@ -216,6 +217,7 @@ export function createRetrievalTools(ctx: RetrievalToolContext) {
           .where(
             and(
               eq(fileChunks.fileId, resolved.fileId),
+              isLiveChunk,
               sql`(${fileChunks.metadata} ->> 'pageNumber')::int = ${pageNumber}`,
             ),
           )
@@ -263,6 +265,7 @@ export function createRetrievalTools(ctx: RetrievalToolContext) {
           .where(
             and(
               eq(fileChunks.fileId, resolved.fileId),
+              isLiveChunk,
               inArray(fileChunks.chunkIndex, [
                 chunkIndex - 1,
                 chunkIndex,
@@ -311,7 +314,10 @@ export function createRetrievalTools(ctx: RetrievalToolContext) {
             >`max((${fileChunks.metadata} ->> 'pageNumber')::int)`,
           })
           .from(userFiles)
-          .leftJoin(fileChunks, eq(fileChunks.fileId, userFiles.id))
+          .leftJoin(
+            fileChunks,
+            and(eq(fileChunks.fileId, userFiles.id), isLiveChunk),
+          )
           .where(inArray(userFiles.id, ctx.fileIds))
           .groupBy(userFiles.id, userFiles.fileName);
         return {

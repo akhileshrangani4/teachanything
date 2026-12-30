@@ -2,7 +2,7 @@ import { eq, and, inArray, isNotNull, sql } from "drizzle-orm";
 import { fileChunks, userFiles } from "@teachanything/db/schema";
 import { reciprocalRankFusion } from "@teachanything/ai/rrf";
 import type { db as DbType } from "@teachanything/db";
-import { isSearchableFile } from "@/server/searchable-files";
+import { isLiveChunk, isSearchableFile } from "@/server/searchable-files";
 
 export interface HybridSearchParams {
   db: typeof DbType;
@@ -107,7 +107,7 @@ async function vectorCandidates(
  * MATCHES rag-context.ts vector patterns: cosine `1 - (embedding <=> :json)` in
  * SELECT, raw distance `embedding <=> :json` in ORDER BY (HNSW index), the
  * `JSON.stringify(queryEmbedding)` literal, the userFiles join, and the
- * `isSearchableFile` + `isNotNull(embedding)` filters.
+ * `isSearchableFile` + `isLiveChunk` + `isNotNull(embedding)` filters.
  */
 export async function hybridSearch(
   params: HybridSearchParams,
@@ -126,6 +126,7 @@ export async function hybridSearch(
   const baseWhere = and(
     inArray(fileChunks.fileId, fileIds),
     isSearchableFile,
+    isLiveChunk,
     isNotNull(fileChunks.embedding),
   );
 

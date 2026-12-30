@@ -132,7 +132,8 @@ async function repairUploads(): Promise<number> {
       metadata: sql`jsonb_build_object(
         'repair', ${nextAttempt(uploadRepair)},
         'processingProgress', jsonb_build_object(
-          'stage', 'downloading', 'percentage', 0, 'startedAt', now(), 'lastUpdatedAt', now()))`,
+          'stage', 'downloading', 'percentage', 0, 'startedAt', now(), 'lastUpdatedAt', now()))
+        || jsonb_strip_nulls(jsonb_build_object('staged', ${userFiles.metadata} -> 'staged'))`,
     })
     .where(
       and(
