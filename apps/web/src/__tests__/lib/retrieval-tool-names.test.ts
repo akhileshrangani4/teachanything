@@ -7,10 +7,9 @@ import {
 } from "@/lib/retrieval-tool-names";
 
 describe("retrieval tool name constants", () => {
-  it("covers the five retrieval/loop tools", () => {
+  it("covers the four retrieval tools", () => {
     expect([...RETRIEVAL_TOOL_NAMES].sort()).toEqual(
       [
-        "done",
         "get_context_around",
         "get_page",
         "list_documents",
@@ -31,7 +30,6 @@ describe("retrieval tool name constants", () => {
 describe("isRetrievalToolName", () => {
   it("matches retrieval tools and rejects study tools", () => {
     expect(isRetrievalToolName("search_documents")).toBe(true);
-    expect(isRetrievalToolName("done")).toBe(true);
     expect(isRetrievalToolName("showQuiz")).toBe(false);
     expect(isRetrievalToolName("")).toBe(false);
   });
@@ -40,7 +38,6 @@ describe("isRetrievalToolName", () => {
 describe("isRetrievalToolPart", () => {
   it("drops retrieval tool parts and keeps study/text parts", () => {
     expect(isRetrievalToolPart("tool-search_documents")).toBe(true);
-    expect(isRetrievalToolPart("tool-done")).toBe(true);
     expect(isRetrievalToolPart("tool-showQuiz")).toBe(false);
     expect(isRetrievalToolPart("text")).toBe(false);
     expect(isRetrievalToolPart("reasoning")).toBe(false);

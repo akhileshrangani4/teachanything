@@ -7,8 +7,8 @@ import { z } from "zod";
  * Pins the AI SDK semantics that `streamChat`'s empty-response fallback depends
  * on: `result.text` is the LAST step's text, not the turn's.
  *
- * `streamChat` runs a multi-step turn (`stopWhen: [stepCountIs(5),
- * hasToolCall("done")]`), so a model that answers in an earlier step and then
+ * `streamChat` runs a multi-step turn (`stopWhen:
+ * stepCountIs(MAX_AGENT_STEPS)`), so a model that answers in an earlier step and then
  * calls a retrieval tool ends on an empty step. Reading `result.text` there
  * reports no visible answer, which fired the fallback and appended a second,
  * independently generated answer to a turn the student had already seen

@@ -18,14 +18,11 @@ export const MAX_AGENT_STEPS = 5;
 
 /**
  * Tools whose call is itself the reply, so the loop ends on them by design:
- * `done` stops it by name, and study tools are render-only (no `execute`), so
- * there is no result to continue with. A study tool that gets an `execute`
- * would have to leave this set.
+ * study tools are render-only (no `execute`), so there is no result to
+ * continue with. A study tool that gets an `execute` would have to leave this
+ * set.
  */
-const TURN_ENDING_TOOLS: ReadonlySet<string> = new Set([
-  "done",
-  ...Object.keys(studyTools),
-]);
+const TURN_ENDING_TOOLS: ReadonlySet<string> = new Set(Object.keys(studyTools));
 
 /** How the primary turn ended, as read by the two functions below. */
 export type TurnEnd = {

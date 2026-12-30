@@ -1,14 +1,12 @@
 import {
   streamText,
   stepCountIs,
-  hasToolCall,
   type FinishReason,
   type ModelMessage,
   type StepResult,
   type ToolSet,
   type UIMessageStreamWriter,
 } from "ai";
-import { nanoid } from "nanoid";
 import { resolveModel, type OpenRouterClient } from "@teachanything/ai";
 import { logError, logWarn } from "@/lib/logger";
 import { repairQuiz } from "@/lib/quiz";
@@ -124,10 +122,11 @@ export async function runPrimaryTurn(args: {
     system: args.systemPrompt,
     messages: args.messages,
     tools: args.tools,
-    // stepCountIs caps the agentic retrieval loop; hasToolCall("done") ends
-    // it early when the model delivers a final answer via the `done` tool.
-    // Harmless when `done` isn't in the toolset (never fires).
-    stopWhen: [stepCountIs(MAX_AGENT_STEPS), hasToolCall("done")],
+    // Caps the agentic retrieval loop, which otherwise ends when the model
+    // answers in text. There is deliberately no "final answer" tool: answers
+    // written into one ignored the chatbot's own instructions, came out about
+    // half as long, and could not stream.
+    stopWhen: stepCountIs(MAX_AGENT_STEPS),
     temperature: args.temperature,
     maxOutputTokens: args.maxOutputTokens,
     abortSignal: args.abortSignal,
@@ -240,57 +239,6 @@ export function salvageTruncatedQuizzes(
     );
   }
   return salvagedTruncatedQuiz;
-}
-
-/** How much of the `done` answer's opening must appear to count as written. */
-const OPENING_CHARS = 60;
-
-/** Lowercase with whitespace collapsed, for comparing text loosely. */
-function normalizeForCompare(text: string): string {
-  return text.replace(/\s+/g, " ").trim().toLowerCase();
-}
-
-/**
- * Whether `text` already holds the `done` answer: its opening, matched at word
- * boundaries so a one-letter answer ("C") is not found inside "check". The end
- * boundary only applies when the opening is the whole answer; a cut-off
- * opening usually ends mid-word.
- */
-function containsDoneAnswer(text: string, doneAnswer: string): boolean {
-  const answer = normalizeForCompare(doneAnswer);
-  const opening = answer.slice(0, OPENING_CHARS);
-  const escaped = opening.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const end = opening === answer ? "(?![\\p{L}\\p{N}])" : "";
-  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}${end}`, "u").test(
-    normalizeForCompare(text),
-  );
-}
-
-/**
- * If the model answered through the `done` tool, surface that answer as a text
- * part so it renders and persists as text -- unless the turn already wrote it.
- *
- * `done` is a retrieval tool: its part is stripped from the stream and from
- * `persistedParts`, so an answer delivered through it is invisible unless
- * written out here. Models often do both, answering in text and passing the
- * same answer to `done`, and writing it again would show it twice. But any
- * text is not enough to skip it: a step that wrote only a preamble ("I found
- * it in the course materials. Let me provide you with the") and put the answer
- * in `done` left the student with that line and nothing after it. So the
- * answer is skipped only when the turn's text, across every step, already
- * holds it. An answer the model paraphrased in text is shown twice; that is
- * the smaller failure.
- */
-export function writeDoneAnswerAsText(
-  writer: UIMessageStreamWriter<StudyUIMessage>,
-  turnText: string,
-  doneAnswer: string | undefined,
-): void {
-  if (!doneAnswer?.trim() || containsDoneAnswer(turnText, doneAnswer)) return;
-  const id = nanoid();
-  writer.write({ type: "text-start", id });
-  writer.write({ type: "text-delta", id, delta: doneAnswer });
-  writer.write({ type: "text-end", id });
 }
 
 /**
