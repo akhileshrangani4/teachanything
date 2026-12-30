@@ -289,6 +289,21 @@ describe("a file too large for one job", () => {
   });
 });
 
+it.each([
+  ["before its chunks are saved", () => mockStage.mockResolvedValue(null)],
+  ["before they are published", () => mockPublish.mockResolvedValue(false)],
+])("stops when the file is taken over %s", async (_when, takeOver) => {
+  takeOver();
+
+  await expect(processFile({ fileId: "file-1" })).resolves.toEqual({
+    success: false,
+    chunkCount: 0,
+  });
+
+  expect(mockQueue).not.toHaveBeenCalled();
+  expect(chunks).toEqual(OLD_CHUNKS);
+});
+
 it("does not start over when a finished file's job is delivered again", async () => {
   file = { ...file, metadata: { processingVersion: 2 } };
 
