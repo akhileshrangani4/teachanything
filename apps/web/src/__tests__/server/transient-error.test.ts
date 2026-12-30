@@ -63,7 +63,7 @@ describe("isTransientError", () => {
  * prepaid balance as a 429, so the bare status test treated a permanent billing
  * condition as backpressure and retried it with backoff on every embedding call.
  *
- * The two VERIFIED strings below are what the AI SDK actually puts in
+ * The VERIFIED strings below are what the AI SDK actually puts in
  * `error.message` (it copies OpenAI's `error.message` verbatim; the `type` and
  * `code` stay in `responseBody`, which this function never sees). Captured live
  * against the real API, not paraphrased. Do not "tidy" them.
@@ -72,12 +72,17 @@ describe("isPermanentProviderError", () => {
   // Verified live, 429, while the account balance was empty.
   const QUOTA_EXHAUSTED =
     "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.";
+  // Seen in production, with credit left but the project's monthly limit spent.
+  // Wrapped by the AI SDK's own retries; the project id is made up.
+  const SPEND_LIMIT_REACHED =
+    "Failed after 3 attempts. Last error: Your project has reached its configured enforced spend limit. Update your limit at https://platform.openai.com/settings/proj_example/limits.";
   // Verified live, 401, with a deliberately bad key.
   const BAD_KEY =
     "Incorrect API key provided: sk-proj-****************************0000. You can find your API key at https://platform.openai.com/account/api-keys.";
 
   it.each([
     ["verified quota-exhausted message", QUOTA_EXHAUSTED],
+    ["project spend limit reached", SPEND_LIMIT_REACHED],
     ["verified bad-key message", BAD_KEY],
     [
       "OpenAI's older quota wording",
