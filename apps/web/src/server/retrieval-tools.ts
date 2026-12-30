@@ -5,6 +5,7 @@ import { fileChunks, userFiles } from "@teachanything/db/schema";
 import type { db as DbType } from "@teachanything/db";
 import type { OpenRouterClient } from "@teachanything/ai/openrouter";
 import { hybridSearch, type HybridChunk } from "./hybrid-search";
+import { embedQuery } from "./query-embedding";
 import { sourceDisplayName } from "@/lib/message-sources";
 import {
   searchDocumentsInput,
@@ -16,6 +17,8 @@ export interface RetrievalToolContext {
   db: typeof DbType;
   fileIds: string[];
   aiClient: OpenRouterClient;
+  /** The turn already failed to embed a query: search by keyword only. */
+  isKeywordOnly?: boolean;
 }
 
 export interface RetrievalSource {
@@ -83,6 +86,12 @@ export function createRetrievalTools(ctx: RetrievalToolContext) {
       });
     }
   };
+
+  /**
+   * Stays true for the rest of the turn once embedding fails, so an outage is
+   * waited out at most once rather than on every search.
+   */
+  let isKeywordOnly = ctx.isKeywordOnly ?? false;
 
   /** Documents attached to this chatbot, id and name. Queried at most once. */
   let documentIndex: Array<{ fileId: string; fileName: string }> | null = null;
@@ -159,7 +168,11 @@ export function createRetrievalTools(ctx: RetrievalToolContext) {
           if (!resolved.ok) return resolved.result;
           resolvedFileId = resolved.fileId;
         }
-        const queryEmbedding = await ctx.aiClient.generateEmbedding(query);
+        const queryEmbedding = isKeywordOnly
+          ? null
+          : await embedQuery(ctx.aiClient, query);
+        // Only ever set, so a parallel search that got through cannot undo it.
+        if (queryEmbedding === null) isKeywordOnly = true;
         const results = await hybridSearch({
           db: ctx.db,
           fileIds: ctx.fileIds,
