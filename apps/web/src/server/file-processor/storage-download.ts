@@ -7,7 +7,7 @@ import { logInfo } from "@/lib/logger";
  * local-storage mode).
  *
  * Returns `{ ok: false }` when the object is gone (deleted while the job sat
- * in the queue); the caller settles the row via `abandonProcessing`. Any other
+ * in the queue); the caller settles the row via `settleFailure`. Any other
  * failure throws.
  */
 export async function downloadFileBuffer(params: {

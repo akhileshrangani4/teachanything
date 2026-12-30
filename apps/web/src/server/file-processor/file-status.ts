@@ -11,25 +11,42 @@ import { logInfo, logError } from "@/lib/logger";
 export const CURRENT_PROCESSING_VERSION = 2;
 
 /**
- * Mark a file failed and stop. Used by the paths that bail out mid-run without
- * throwing: the atomic guard has already flipped the row to `processing`, so
- * returning without a terminal status leaves it claimed forever -- a spinner the
- * owner cannot clear and that every QStash retry bounces off. The stale sweep
- * would eventually catch it, but only after 15 minutes and with a misleading
- * "stopped responding" message, so settle it here with the real reason.
+ * Settle a run that did not finish. The atomic guard has already flipped the row
+ * to `processing`, so it needs a terminal status: otherwise it stays claimed, and
+ * every QStash retry bounces off it, until the stale sweep times it out.
+ *
+ * `file` is the row as it was before the claim. A file that was `completed` was
+ * being reprocessed and its chunks are untouched, so it goes back to how it was
+ * and stays searchable. Its old version and `reprocessQueuedAt` come back too, so
+ * the lazy reprocess tries again later. Any other file is marked `failed`.
  */
-export async function abandonProcessing(
-  fileId: string,
+export async function settleFailure(
+  file: Pick<
+    typeof userFiles.$inferSelect,
+    "id" | "processingStatus" | "metadata"
+  >,
   reason: string,
 ): Promise<{ success: false; chunkCount: 0 }> {
+  const wasCompleted = file.processingStatus === "completed";
   try {
     await db
       .update(userFiles)
-      .set({ processingStatus: "failed", metadata: { error: reason } })
-      .where(eq(userFiles.id, fileId));
+      .set(
+        wasCompleted
+          ? { processingStatus: "completed", metadata: file.metadata }
+          : { processingStatus: "failed", metadata: { error: reason } },
+      )
+      .where(eq(userFiles.id, file.id));
+    if (wasCompleted) {
+      logInfo("Reprocess failed, kept the existing chunks", {
+        fileId: file.id,
+        reason,
+      });
+    }
   } catch (statusError) {
-    logError(statusError, "Failed to mark abandoned file as failed", {
-      fileId,
+    // Never mask the error that stopped the run.
+    logError(statusError, "Failed to settle file after processing error", {
+      fileId: file.id,
     });
   }
   return { success: false, chunkCount: 0 };
