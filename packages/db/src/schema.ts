@@ -85,6 +85,13 @@ export interface CrawledPageMetadata {
   contentType?: string;
   wordCount?: number;
   error?: string;
+  repair?: RepairRecord;
+}
+
+/** Automatic attempts to bring lost text back (see server/repair-files.ts). */
+export interface RepairRecord {
+  attempts: number;
+  at: string; // ISO time of the last one
 }
 
 // Better Auth: Users table
@@ -252,6 +259,8 @@ export const userFiles = pgTable(
         // `previous` (its old metadata) is restored if the run fails.
         reprocessing?: boolean;
         previous?: Record<string, unknown>;
+        // Kept across failed runs, so repairs of one file stay capped.
+        repair?: RepairRecord;
       }>()
       .default({}),
     createdAt: timestamp("created_at").defaultNow().notNull(),

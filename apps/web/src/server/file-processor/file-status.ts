@@ -34,7 +34,10 @@ export async function settleFailure(
       .set(
         wasCompleted
           ? { processingStatus: "completed", metadata: file.metadata }
-          : { processingStatus: "failed", metadata: { error: reason } },
+          : {
+              processingStatus: "failed",
+              metadata: { error: reason, repair: file.metadata?.repair },
+            },
       )
       .where(eq(userFiles.id, file.id));
     if (wasCompleted) {

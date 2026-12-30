@@ -77,6 +77,7 @@ export async function processFile(params: {
           reprocessing: true,
           previous: file.metadata ?? {},
         }),
+        ...(file.metadata?.repair && { repair: file.metadata.repair }),
       },
     })
     .where(
