@@ -210,12 +210,35 @@ export async function sweepStaleFiles(params: {
       return;
     }
 
-    // Grouped by the message each status earns, and re-checked against the
-    // status in the WHERE clause so a file that started making progress between
-    // the read and the write is left alone.
+    // Both writes below re-check the status in the WHERE clause, so a file that
+    // moved on between the read and the write is left alone.
+
+    // A dead reprocess goes back to how the file was, not to `failed`: its
+    // previous chunks are still there and it never stopped serving them.
+    for (const { id, metadata } of stale) {
+      if (!metadata?.reprocessing) continue;
+
+      await db
+        .update(userFiles)
+        .set({
+          processingStatus: "completed",
+          metadata: metadata.previous ?? {},
+        })
+        .where(
+          and(
+            eq(userFiles.id, id),
+            eq(userFiles.processingStatus, "processing"),
+          ),
+        );
+    }
+
+    // The rest, grouped by the message each status earns.
     for (const status of IN_PROGRESS_STATUSES) {
       const ids = stale
-        .filter((file) => file.processingStatus === status)
+        .filter(
+          (file) =>
+            file.processingStatus === status && !file.metadata?.reprocessing,
+        )
         .map((file) => file.id);
       if (ids.length === 0) continue;
 

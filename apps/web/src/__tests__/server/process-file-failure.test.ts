@@ -137,6 +137,23 @@ describe("reprocessing a file that already works", () => {
     ]);
   });
 
+  it("leaves the old chunks for search to read while it runs", async () => {
+    let during: { file: Row; chunks: Row[] } | undefined;
+    mockEmbed.mockImplementation(async () => {
+      during = { file, chunks };
+      return [[0.1]];
+    });
+
+    await processFile({ fileId: "file-1" });
+
+    expect(during?.chunks).toEqual(OLD_CHUNKS);
+    expect(during?.file).toMatchObject({
+      processingStatus: "processing",
+      metadata: { reprocessing: true, previous: OLD_METADATA },
+    });
+    expect(file.metadata).not.toHaveProperty("reprocessing");
+  });
+
   it("keeps the file as it was when the embedding provider refuses", async () => {
     mockEmbed.mockRejectedValue(new Error("You have no credits remaining"));
 
@@ -173,9 +190,15 @@ describe("processing a new upload", () => {
   it("marks it failed with a reason when it cannot finish", async () => {
     file = { ...file, processingStatus: "pending", metadata: {} };
     chunks = [];
-    mockEmbed.mockRejectedValue(new Error("You have no credits remaining"));
+    mockEmbed.mockImplementation(async () => {
+      // Nothing to search yet, so it must not be marked as reprocessing.
+      expect(file.metadata).not.toHaveProperty("reprocessing");
+      throw new Error("You have no credits remaining");
+    });
 
-    await expect(processFile({ fileId: "file-1" })).rejects.toThrow();
+    await expect(processFile({ fileId: "file-1" })).rejects.toThrow(
+      "no credits",
+    );
 
     expect(file.processingStatus).toBe("failed");
     expect(file.metadata).toEqual({ error: expect.any(String) });

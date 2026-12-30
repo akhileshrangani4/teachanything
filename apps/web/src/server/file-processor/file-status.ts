@@ -1,6 +1,6 @@
 import { db } from "@teachanything/db";
 import { userFiles } from "@teachanything/db/schema";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { logInfo, logError } from "@/lib/logger";
 
 /**
@@ -92,7 +92,13 @@ export async function updateProgress(
         },
       },
     })
-    .where(eq(userFiles.id, fileId));
+    // Not once a retry or the stale sweep has taken the file off this run.
+    .where(
+      and(
+        eq(userFiles.id, fileId),
+        eq(userFiles.processingStatus, "processing"),
+      ),
+    );
 
   logInfo(`File processing progress: ${stage} ${percentage}%`, {
     fileId,

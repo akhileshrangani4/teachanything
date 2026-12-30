@@ -59,7 +59,9 @@ export async function processFile(params: {
     return { success: false, chunkCount: 0 };
   }
 
-  // Atomic status guard: only proceed if not already processing (per D-04, D-05)
+  // Atomic status guard: only proceed if not already processing (per D-04, D-05).
+  // A file that already worked is marked as reprocessing, so search keeps reading
+  // its chunks, and keeps its old metadata, so it can be put back if the run dies.
   const guardResult = await db
     .update(userFiles)
     .set({
@@ -71,6 +73,10 @@ export async function processFile(params: {
           startedAt: startTime,
           lastUpdatedAt: startTime,
         },
+        ...(file.processingStatus === "completed" && {
+          reprocessing: true,
+          previous: file.metadata ?? {},
+        }),
       },
     })
     .where(
