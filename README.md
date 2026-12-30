@@ -103,7 +103,9 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, [SETUP.md](./SET
 
 ## License
 
-[GNU Affero General Public License v3.0](./LICENSE)
+Copyright (C) 2025-2026 Teach Anything, Inc.
+
+Teach Anything is free software, licensed under the [GNU Affero General Public License v3.0](./LICENSE). It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the license for details.
 
 ---
 
